@@ -1,5 +1,7 @@
 import os
 import io
+import re
+import copy
 import base64
 import json
 import concurrent.futures
@@ -14,9 +16,355 @@ load_dotenv()
 
 app = Flask(__name__)
 
+GROQ_MODEL = "openai/gpt-oss-120b"
+
+REPORT_TEMPLATES = {
+    "event_report": "schema.html",
+    "project_report": "project_schema.html",
+    "rscoe_project_report": "rscoe_btech_project_report_template.html",
+}
+
+PROJECT_BASE_PROPERTIES = {
+    "title": {"type": "string"},
+    "project_type": {"type": "string"},
+    "branch": {"type": "string"},
+    "dep_name": {"type": "string"},
+    "session": {"type": "string"},
+    "professor_name": {"type": "string"},
+    "professor_designation": {"type": "string"},
+    "certificate_students_text": {"type": "string"},
+    "students": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "reg_no": {"type": "string"},
+                "roll_no": {"type": "string"},
+            },
+        },
+    },
+    "abstract_title": {"type": "string", "default": "ABSTRACT"},
+    "abstract_content": {"type": "string"},
+    "keywords": {"type": "string"},
+    "chapter_1_title": {"type": "string"},
+    "chapter_2_title": {"type": "string"},
+    "chapter_3_title": {"type": "string"},
+    "chapter_4_title": {"type": "string"},
+    "chapter_5_title": {"type": "string"},
+    "chapter_6_title": {"type": "string"},
+    "references": {"type": "array", "items": {"type": "string"}},
+}
+
+
+def build_project_base_schema(schema_name, extra_properties=None, default_dep="Advance Computing"):
+    """Build a uniform project report JSON schema with optional institution-specific properties."""
+    properties = copy.deepcopy(PROJECT_BASE_PROPERTIES)
+    properties["dep_name"]["default"] = default_dep
+    if extra_properties:
+        properties.update(copy.deepcopy(extra_properties))
+    return {
+        "name": schema_name,
+        "strict": False,
+        "schema": {
+            "type": "object",
+            "properties": properties,
+            "required": ["title", "chapter_1_title"],
+        },
+    }
+
+
+def _should_retry_chapters(existing_data):
+    """Return True when existing_data contains any failed chapters ready for retry."""
+    if not existing_data:
+        return False
+    return any(
+        str(existing_data.get(f"chapter_{i}_content", "")).startswith("Content generation failed")
+        for i in range(1, 7)
+    )
+
+
+def _generate_chapter_with_retry(client, chap_system_prompt, chap_prompt):
+    """Generate a single chapter's HTML content with 3-attempt exponential backoff."""
+    last_error = "Unknown error"
+    for attempt in range(3):
+        try:
+            chap_resp = client.chat.completions.create(
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": chap_system_prompt},
+                    {"role": "user", "content": chap_prompt},
+                ],
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "chapter_content",
+                        "strict": False,
+                        "schema": {
+                            "type": "object",
+                            "properties": {"content": {"type": "string"}},
+                            "required": ["content"],
+                        },
+                    },
+                },
+            )
+            return json.loads(chap_resp.choices[0].message.content or "{}").get("content", "")
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+            last_error = str(e)
+    raise Exception(last_error)
+
+
+def run_parallel_chapters(client, result, description, chapter_fn):
+    """Execute missing or failed chapter generation in parallel (up to 3 workers)."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        future_to_idx = {}
+        for i in range(1, 7):
+            chapter_title = result.get(f"chapter_{i}_title", f"CHAPTER {i}: CONTENT")
+            content = str(result.get(f"chapter_{i}_content", ""))
+            if not content or content.startswith("Content generation failed"):
+                future_to_idx[
+                    executor.submit(chapter_fn, client, result.get("title", ""), chapter_title, description)
+                ] = i
+
+        for future in concurrent.futures.as_completed(future_to_idx):
+            idx = future_to_idx[future]
+            try:
+                result[f"chapter_{idx}_content"] = future.result()
+            except Exception as e:
+                result[f"chapter_{idx}_content"] = f"Content generation failed for this section. Error: {str(e)}"
+    return result
+
+
+def generate_pce_project_report(client, description, existing_data=None, **_kwargs):
+    """Generate a Poornima College of Engineering (PCE) multi-pass project report."""
+    if _should_retry_chapters(existing_data):
+        result = existing_data
+    else:
+        system_prompt_base = (
+            "You are an expert academic project coordinator. "
+            "Define the metadata, detailed abstract, references, and 6 relevant technical chapter titles for a dissertation. "
+            "Tone: Formal and Academic. Format: JSON schema provided. "
+            "You may use simple HTML for the abstract: <p> for paragraphs, <b> for bold, <i> for italics, and <ul>/<li> for lists if needed."
+        )
+        base_schema = build_project_base_schema("project_report_base_schema", default_dep="Advance Computing")
+        prompt_base = (
+            f"Create the foundation for an engineering dissertation based on this description: {description}. "
+            "Provide descriptive metadata, an extensive multi-paragraph abstract, 5-8 IEEE references, "
+            "and 6 technical chapter titles (starting with CHAPTER X: ...)."
+        )
+        response_base = client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt_base},
+                {"role": "user", "content": prompt_base},
+            ],
+            response_format={"type": "json_schema", "json_schema": base_schema},
+        )
+        result = json.loads(response_base.choices[0].message.content or "{}")
+
+    def pce_chapter(cli, project_title, chapter_title, desc):
+        chap_system_prompt = (
+            "You are a senior engineering student writing a highly detailed, professional project dissertation. "
+            "Write extensive, multi-paragraph content for the requested chapter. "
+            "Focus on technical depth, clear explanations, and academic rigor. "
+            "You are encouraged to use simple HTML to structure your content: "
+            "Use <p> for paragraphs, <b> for bold, <i> for italics, <ul>/<li> for bulleted lists, "
+            "and <table>/<tr>/<td> for data or comparisons. No raw markdown. "
+            "Do NOT use multiple <br> tags to simulate page breaks; the system will handle pagination. "
+            "The report must feel long and comprehensive (equivalent to 3-4 pages per chapter)."
+        )
+        chap_prompt = (
+            f"Write the complete, extremely detailed, multi-paragraph content for {chapter_title} "
+            f"of the project: {project_title}. Context: {desc}"
+        )
+        return _generate_chapter_with_retry(cli, chap_system_prompt, chap_prompt)
+
+    return run_parallel_chapters(client, result, description, pce_chapter)
+
+
+def generate_rscoe_base_metadata(client, description):
+    """Phase 1 generator for RSCOE (Pune): uniform metadata + RSCOE Black Book fields."""
+    system_prompt = (
+        "You are an expert B.Tech project guide at JSPM's Rajarshi Shahu College of Engineering (RSCOE), Pune, "
+        "affiliated with Savitribai Phule Pune University (SPPU). "
+        "Define the metadata, acknowledgement, detailed abstract, nomenclature, publications, IEEE references, "
+        "and 6 structured B.Tech dissertation chapter titles. "
+        "Tone: Formal Academic Engineering Dissertation. Format: JSON schema provided. "
+        "Use simple HTML (<p>, <b>, <i>, <ul>/<li>) inside abstract_content and acknowledgement_content; no raw markdown. "
+        "Return plain citation strings in references WITHOUT leading '[1]' numbering prefixes."
+    )
+    rscoe_extras = {
+        "degree": {"type": "string", "default": "Bachelor of Technology"},
+        "department_head_name": {"type": "string"},
+        "department_head_designation": {"type": "string"},
+        "project_coordinator_name": {"type": "string"},
+        "director_name": {"type": "string"},
+        "acknowledgement_content": {"type": "string"},
+        "nomenclature": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+            },
+        },
+        "publications": {"type": "array", "items": {"type": "string"}},
+    }
+    schema = build_project_base_schema(
+        "rscoe_project_report_base_schema",
+        extra_properties=rscoe_extras,
+        default_dep="Computer Engineering",
+    )
+    prompt = (
+        f"Create the complete RSCOE Pune B.Tech dissertation foundation based on: {description}. "
+        "Include uniform metadata (title, project_type='Project', branch, dep_name, session, professor_name, "
+        "professor_designation, students), an acknowledgement thanking the guide, HOD, project coordinator, and Director at RSCOE, "
+        "a comprehensive multi-paragraph abstract with keywords, 5-8 domain nomenclature symbols/abbreviations, "
+        "5-8 IEEE references (plain text without [1] prefix), and 6 structured chapters "
+        "(CHAPTER 1: INTRODUCTION, CHAPTER 2: LITERATURE SURVEY, CHAPTER 3: METHODOLOGY AND SYSTEM DESIGN, "
+        "CHAPTER 4: IMPLEMENTATION AND ANALYSIS, CHAPTER 5: RESULTS AND DISCUSSION, CHAPTER 6: CONCLUSION AND FUTURE SCOPE)."
+    )
+    response = client.chat.completions.create(
+        model=GROQ_MODEL,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        response_format={"type": "json_schema", "json_schema": schema},
+    )
+    return json.loads(response.choices[0].message.content or "{}")
+
+
+def generate_rscoe_chapter_content(client, project_title, chapter_title, description):
+    """Phase 2 generator for an individual RSCOE B.Tech dissertation chapter."""
+    chap_system_prompt = (
+        "You are a final-year B.Tech engineering student at JSPM's RSCOE, Pune writing an SPPU-standard Black Book dissertation. "
+        "Write deep, third-person, rigorous academic content for the requested chapter. "
+        "Structure the chapter with clear numbered subsection headings using <h3> or <b>, <p> paragraphs, "
+        "<ul>/<li> bullet points, and <table>/<tr>/<th>/<td> comparisons or specifications where relevant. "
+        "Do NOT use raw markdown or multiple <br> tags for pagination. "
+        "Ensure technical depth equivalent to 3-4 full dissertation pages."
+    )
+    chap_prompt = (
+        f"Write comprehensive, technically detailed dissertation content for {chapter_title} "
+        f"of the RSCOE B.Tech project titled '{project_title}'. Context: {description}"
+    )
+    return _generate_chapter_with_retry(client, chap_system_prompt, chap_prompt)
+
+
+def _postprocess_rscoe_result(result):
+    """Normalize RSCOE-specific fields to ensure clean rendering with uniform schema."""
+    if not result.get("degree"):
+        result["degree"] = "Bachelor of Technology"
+
+    # Strip leading [1], [2] prefixes because the RSCOE template renders [{{ loop.index }}]
+    refs = result.get("references") or []
+    if isinstance(refs, list):
+        result["references"] = [re.sub(r"^\[\d+\]\s*", "", str(r).strip()) for r in refs if str(r).strip()]
+
+    # Ensure equal contribution split if students exist and contributions were not supplied
+    students = result.get("students") or []
+    if students and not result.get("contributions"):
+        pct = round(100.0 / len(students), 1)
+        result["contributions"] = [
+            {"student_name": s.get("name", ""), "percentage": f"{pct}%"}
+            for s in students
+            if isinstance(s, dict) and s.get("name")
+        ]
+    return result
+
+
+def generate_rscoe_project_report(client, description, existing_data=None, **_kwargs):
+    """Orchestrate dedicated multi-pass generation for RSCOE Pune B.Tech Project Reports."""
+    if _should_retry_chapters(existing_data):
+        result = existing_data
+    else:
+        result = generate_rscoe_base_metadata(client, description)
+
+    result = run_parallel_chapters(client, result, description, generate_rscoe_chapter_content)
+    return _postprocess_rscoe_result(result)
+
+
+def generate_event_report(client, description, event_category="technical", **_kwargs):
+    """Generate a single-pass formal college event report."""
+    system_prompts = {
+        "cultural": "You are a professional report writer for a college cultural event. Write in a warm, lighthearted tone. MAINTAIN FORMALITY. JSON schema provided.",
+        "sports": "You are a professional report writer for a college sports event. Focus on format, rules, and spirit. JSON schema provided.",
+        "technical": "You are a professional report writer for a college technical event. Use precise terminology and emphasize innovation. JSON schema provided.",
+    }
+    system_prompt = system_prompts.get(event_category, system_prompts["technical"])
+
+    json_schema = {
+        "name": "full_event_report_schema",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "event_name": {"type": "string"},
+                "event_date": {"type": "string"},
+                "event_duration": {"type": "string"},
+                "event_type": {"type": "string"},
+                "organized_by": {"type": "string"},
+                "coordinators": {"type": "string"},
+                "learning_outcome_1": {"type": "string"},
+                "learning_outcome_2": {"type": "string"},
+                "learning_outcome_3": {"type": "string"},
+                "learning_outcome_4": {"type": "string"},
+                "introduction": {"type": "string"},
+                "details_of_the_event": {"type": "string"},
+                "description_of_the_event": {"type": "string"},
+                "beneficiaries": {"type": "string"},
+                "session_overview": {"type": "string"},
+                "key_highlights": {"type": "array", "items": {"type": "string"}},
+                "conclusion": {"type": "string"},
+            },
+            "required": [
+                "event_name", "event_date", "event_duration", "event_type",
+                "organized_by", "coordinators", "learning_outcome_1",
+                "learning_outcome_2", "learning_outcome_3", "learning_outcome_4",
+                "introduction", "details_of_the_event", "description_of_the_event",
+                "beneficiaries", "session_overview", "key_highlights", "conclusion",
+            ],
+            "additionalProperties": False,
+        },
+    }
+
+    prompt = f"Extract and professionally expand the following event description into a full formal event report JSON payload: {description}"
+    response = client.chat.completions.create(
+        model=GROQ_MODEL,
+        messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
+        response_format={"type": "json_schema", "json_schema": json_schema},
+    )
+    return json.loads(response.choices[0].message.content or "{}")
+
+
+REPORT_GENERATORS = {
+    "event_report": generate_event_report,
+    "project_report": generate_pce_project_report,
+    "rscoe_project_report": generate_rscoe_project_report,
+}
+
+
+def _resolve_rscoe_logo_url(data):
+    """Return custom logo_url if provided, else auto-detect static/images/rscoe_logo.* if present."""
+    if data.get("logo_url"):
+        return data["logo_url"]
+    images_dir = os.path.join(app.static_folder, "images")
+    for ext in ("png", "jpg", "jpeg", "webp", "svg"):
+        candidate = f"rscoe_logo.{ext}"
+        if os.path.exists(os.path.join(images_dir, candidate)):
+            return f"/static/images/{candidate}"
+    return ""
+
+
 @app.route('/')
 def index():
     return render_template('index.html')
+
 
 @app.route('/generate', methods=['POST'])
 def generate_full_report():
@@ -38,196 +386,37 @@ def generate_full_report():
 
     if len(api_key) > 120:
         return jsonify({'error': 'Invalid Groq API Key: The key is unusually long (>120 characters). It appears text or prompt content was accidentally pasted into the API key field. Please enter a valid Groq API key (starts with gsk_).'}), 400
-    
+
     if not description or not description.strip():
         return jsonify({'error': 'Event description is required'}), 400
+
+    generator = REPORT_GENERATORS.get(report_format)
+    if not generator:
+        return jsonify({'error': f'Unsupported report format: {report_format}'}), 400
 
     try:
         client = Groq(api_key=api_key)
         existing_data = data.get('existing_data')
-        
-        # --- PROJECT REPORT (Multi-Pass Generation) ---
-        if report_format == 'project_report':
-            # Determine if we are retrying failed sections
-            is_retry = False
-            if existing_data:
-                failed_chapters = [i for i in range(1, 7) if str(existing_data.get(f'chapter_{i}_content', '')).startswith("Content generation failed")]
-                if failed_chapters:
-                    is_retry = True
-                    result = existing_data
-            
-            if not is_retry:
-                # Phase 1: Metadata, Titles, Abstract, References
-                system_prompt_base = (
-                    "You are an expert academic project coordinator. "
-                    "Define the metadata, detailed abstract, references, and 6 relevant technical chapter titles for a dissertation. "
-                    "Tone: Formal and Academic. Format: JSON schema provided. "
-                    "You may use simple HTML for the abstract: <p> for paragraphs, <b> for bold, <i> for italics, and <ul>/<li> for lists if needed."
-                )
-                
-                base_schema = {
-                    "name": "project_report_base_schema",
-                    "strict": False,
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "title": {"type": "string"},
-                            "project_type": {"type": "string"},
-                            "branch": {"type": "string"},
-                            "dep_name": {"type": "string", "default": "Advance Computing"},
-                            "session": {"type": "string"},
-                            "professor_name": {"type": "string"},
-                            "professor_designation": {"type": "string"},
-                            "certificate_students_text": {"type": "string"},
-                            "students": {
-                                "type": "array",
-                                "items": {"type": "object", "properties": {"name": {"type": "string"}, "reg_no": {"type": "string"}, "roll_no": {"type": "string"}}}
-                            },
-                            "abstract_title": {"type": "string", "default": "ABSTRACT"},
-                            "abstract_content": {"type": "string"},
-                            "keywords": {"type": "string"},
-                            "chapter_1_title": {"type": "string"},
-                            "chapter_2_title": {"type": "string"},
-                            "chapter_3_title": {"type": "string"},
-                            "chapter_4_title": {"type": "string"},
-                            "chapter_5_title": {"type": "string"},
-                            "chapter_6_title": {"type": "string"},
-                            "references": {"type": "array", "items": {"type": "string"}}
-                        },
-                        "required": ["title", "chapter_1_title"]
-                    }
-                }
-
-                prompt_base = f"Create the foundation for an engineering dissertation based on this description: {description}. Provide descriptive metadata, an extensive multi-paragraph abstract, 5-8 IEEE references, and 6 technical chapter titles (starting with CHAPTER X: ...)."
-                
-                response_base = client.chat.completions.create(
-                    model="openai/gpt-oss-120b",
-                    messages=[{"role": "system", "content": system_prompt_base}, {"role": "user", "content": prompt_base}],
-                    response_format={"type": "json_schema", "json_schema": base_schema}
-                )
-                result = json.loads(response_base.choices[0].message.content or "{}")
-
-            # Phase 2: Chapter Content Generation (Parallel)
-            def generate_chapter_content(idx, chapter_title):
-                chap_system_prompt = (
-                    "You are a senior engineering student writing a highly detailed, professional project dissertation. "
-                    "Write extensive, multi-paragraph content for the requested chapter. "
-                    "Focus on technical depth, clear explanations, and academic rigor. "
-                    "You are encouraged to use simple HTML to structure your content: "
-                    "Use <p> for paragraphs, <b> for bold, <i> for italics, <ul>/<li> for bulleted lists, "
-                    "and <table>/<tr>/<td> for data or comparisons. No raw markdown. "
-                    "Do NOT use multiple <br> tags to simulate page breaks; the system will handle pagination. "
-                    "The report must feel long and comprehensive (equivalent to 3-4 pages per chapter)."
-                )
-                chap_prompt = f"Write the complete, extremely detailed, multi-paragraph content for {chapter_title} of the project: {result.get('title')}. Context: {description}"
-                
-                # Internal retry loop (3 attempts)
-                for attempt in range(3):
-                    try:
-                        chap_resp = client.chat.completions.create(
-                            model="openai/gpt-oss-120b",
-                            messages=[{"role": "system", "content": chap_system_prompt}, {"role": "user", "content": chap_prompt}],
-                            response_format={
-                                "type": "json_schema",
-                                "json_schema": {
-                                    "name": "chapter_content",
-                                    "strict": False,
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {"content": {"type": "string"}},
-                                        "required": ["content"]
-                                    }
-                                }
-                            }
-                        )
-                        return json.loads(chap_resp.choices[0].message.content or "{}").get("content", "")
-                    except Exception as e:
-                        if attempt < 2: # Don't sleep on last attempt
-                            time.sleep(2 * (attempt + 1))
-                        last_error = str(e)
-                
-                raise Exception(last_error)
-
-            # Execute parallel calls (Reduced to 3 workers to avoid rate limits)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-                future_to_idx = {}
-                for i in range(1, 7):
-                    title = result.get(f'chapter_{i}_title', f'CHAPTER {i}: CONTENT')
-                    # ONLY generate if it's not a retry OR if it failed previously
-                    content = str(result.get(f'chapter_{i}_content', ''))
-                    if not content or content.startswith("Content generation failed"):
-                        future_to_idx[executor.submit(generate_chapter_content, i, title)] = i
-                
-                for future in concurrent.futures.as_completed(future_to_idx):
-                    idx = future_to_idx[future]
-                    try:
-                        result[f'chapter_{idx}_content'] = future.result()
-                    except Exception as e:
-                        result[f'chapter_{idx}_content'] = f"Content generation failed for this section. Error: {str(e)}"
-            
-            return jsonify(result)
-
-        # --- EVENT REPORT (Single Pass, unchanged) ---
-        else:
-            system_prompts = {
-                "cultural": "You are a professional report writer for a college cultural event. Write in a warm, lighthearted tone. MAINTAIN FORMALITY. JSON schema provided.",
-                "sports": "You are a professional report writer for a college sports event. Focus on format, rules, and spirit. JSON schema provided.",
-                "technical": "You are a professional report writer for a college technical event. Use precise terminology and emphasize innovation. JSON schema provided."
-            }
-            system_prompt = system_prompts.get(event_category, system_prompts["technical"])
-            
-            json_schema = {
-                "name": "full_event_report_schema",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "event_name": {"type": "string"},
-                        "event_date": {"type": "string"},
-                        "event_duration": {"type": "string"},
-                        "event_type": {"type": "string"},
-                        "organized_by": {"type": "string"},
-                        "coordinators": {"type": "string"},
-                        "learning_outcome_1": {"type": "string"},
-                        "learning_outcome_2": {"type": "string"},
-                        "learning_outcome_3": {"type": "string"},
-                        "learning_outcome_4": {"type": "string"},
-                        "introduction": {"type": "string"},
-                        "details_of_the_event": {"type": "string"},
-                        "description_of_the_event": {"type": "string"},
-                        "beneficiaries": {"type": "string"},
-                        "session_overview": {"type": "string"},
-                        "key_highlights": {"type": "array", "items": {"type": "string"}},
-                        "conclusion": {"type": "string"}
-                    },
-                    "required": [
-                        "event_name", "event_date", "event_duration", "event_type", 
-                        "organized_by", "coordinators", "learning_outcome_1", 
-                        "learning_outcome_2", "learning_outcome_3", "learning_outcome_4", 
-                        "introduction", "details_of_the_event", "description_of_the_event", 
-                        "beneficiaries", "session_overview", "key_highlights", "conclusion"
-                    ],
-                    "additionalProperties": False
-                }
-            }
-            
-            prompt = f"Extract and professionally expand the following event description into a full formal event report JSON payload: {description}"
-            response = client.chat.completions.create(
-                model="openai/gpt-oss-120b",
-                messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": prompt}],
-                response_format={"type": "json_schema", "json_schema": json_schema}
-            )
-            return jsonify(json.loads(response.choices[0].message.content or "{}"))
+        result = generator(
+            client=client,
+            description=description,
+            event_category=event_category,
+            existing_data=existing_data,
+        )
+        return jsonify(result)
 
     except Exception as e:
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/render', methods=['POST'])
 def render_report_preview():
-    data = request.json
+    data = dict(request.json or {})
     report_format = data.get('report_format', 'event_report')
-    template = 'project_schema.html' if report_format == 'project_report' else 'schema.html'
+    template = REPORT_TEMPLATES.get(report_format, 'schema.html')
+    if report_format == 'rscoe_project_report':
+        data['logo_url'] = _resolve_rscoe_logo_url(data)
     return render_template(template, **data)
 
 from docx import Document
@@ -346,8 +535,12 @@ def add_html_to_docx(html_content, doc_or_cell):
 
 @app.route('/export-docx', methods=['POST'])
 def export_docx():
-    data = request.json
+    data = request.json or {}
     report_format = data.get('report_format', 'event_report')
+    if report_format == 'rscoe_project_report':
+        return jsonify({
+            'error': 'Word (.docx) export for RSCOE Project Report is not yet implemented. Please use Print / PDF for now.'
+        }), 400
     doc = Document()
     
     # Global Style Settings

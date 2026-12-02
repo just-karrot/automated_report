@@ -779,12 +779,22 @@
                         <div class="ui-card-header">
                             <span class="ui-card-title">Project Configuration</span>
                         </div>
+                        <!-- Institution Template Subsection -->
+                        <div class="category-group">
+                            <label>Institution Template</label>
+                            <div class="toggle-row">
+                                <button type="button" class="toggle-btn active" data-proj-tpl="project_report" onclick="selectProjectTemplate(this)">Poornima (PCE)</button>
+                                <button type="button" class="toggle-btn" data-proj-tpl="rscoe_project_report" onclick="selectProjectTemplate(this)">RSCOE (Pune)</button>
+                            </div>
+                            <input type="hidden" id="projectTemplate" value="project_report">
+                        </div>
+
                         <div class="form-group">
                             <label>Project Description Prompt</label>
                             <textarea id="projectDescription" placeholder="Describe your project: title, objectives, methodology, system design, results..." style="min-height: 140px;"></textarea>
                         </div>
                         <div class="form-group">
-                            <label>Student Details (CSV: Name, RegNo, RollNo)</label>
+                            <label>Student Details (CSV: Name, RegNo / PRN, RollNo)</label>
                             <textarea id="studentDetails" placeholder="Student A, PCE22CA001, 101&#10;Student B, PCE22CA002, 102"></textarea>
                         </div>
                     </div>
@@ -847,6 +857,23 @@
                         <div class="form-group"><label>Chapter 6 Title</label><input type="text" id="ch6_title"></div>
                         <div class="form-group"><label>Chapter 6 Content</label><textarea id="ch6_content"></textarea></div>
                         <div class="form-group"><label>References (one per line)</label><textarea id="proj_refs" placeholder="[1] Author Name, Title..."></textarea></div>
+
+                        <!-- RSCOE-Specific Editable Fields -->
+                        <div id="rscoeExtraFields" class="hidden" style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--beige-deep);">
+                            <div class="ui-card-header" style="margin-bottom: 10px;">
+                                <span class="ui-card-title">RSCOE Signatories &amp; Black Book Fields</span>
+                            </div>
+                            <div class="form-group"><label>Degree</label><input type="text" id="rscoe_degree" placeholder="Bachelor of Technology"></div>
+                            <div class="form-group"><label>HOD Name</label><input type="text" id="rscoe_hod_name" placeholder="Dr. ..."></div>
+                            <div class="form-group"><label>HOD Designation</label><input type="text" id="rscoe_hod_desig" placeholder="Head, Department of Computer Engineering"></div>
+                            <div class="form-group"><label>Project Coordinator Name</label><input type="text" id="rscoe_coord_name" placeholder="Prof. ..."></div>
+                            <div class="form-group"><label>Director Name</label><input type="text" id="rscoe_director_name" placeholder="Dr. ..."></div>
+                            <div class="form-group"><label>Declaration Date</label><input type="text" id="rscoe_decl_date" placeholder="DD/MM/YYYY (optional)"></div>
+                            <div class="form-group"><label>Certificate Date</label><input type="text" id="rscoe_cert_date" placeholder="DD/MM/YYYY (optional)"></div>
+                            <div class="form-group"><label>Acknowledgement</label><textarea id="rscoe_ack_content" placeholder="Acknowledgement paragraphs (HTML supported)..."></textarea></div>
+                            <div class="form-group"><label>Nomenclature (one per line: Symbol | Description)</label><textarea id="rscoe_nomenclature" placeholder="AI | Artificial Intelligence&#10;ML | Machine Learning"></textarea></div>
+                            <div class="form-group"><label>List of Publications (one per line)</label><textarea id="rscoe_publications" placeholder="Author et al., 'Paper Title', Journal/Conference, Year."></textarea></div>
+                        </div>
                     </div>
                 </div>
 
@@ -870,6 +897,16 @@
                     <div id="projectPlaceholder" class="ui-card hidden">
                         <div class="ui-card-header">
                             <span class="ui-card-title">Project Media Attachments</span>
+                        </div>
+                        <div id="rscoeMediaFields" class="hidden">
+                            <div class="form-group">
+                                <label>RSCOE College Logo Upload (Optional Override)</label>
+                                <input type="file" accept="image/*" onchange="encodeImageFileAsURL(this, 'rscoe_logo_url')">
+                                <input type="hidden" id="rscoe_logo_url" value="">
+                            </div>
+                            <p style="font-size: 12px; color: var(--steel); line-height: 1.5; margin-bottom: 10px;">
+                                If left empty, <code>static/images/rscoe_logo.png</code> (or <code>.jpg</code>) will be used automatically when added.
+                            </p>
                         </div>
                         <p style="font-size: 13px; color: var(--slate); line-height: 1.55;">
                             Figure uploads and schematic attachments will be available in the upcoming release.
@@ -945,33 +982,64 @@
         if (tabName === 'media') document.getElementById('tabPanelMedia').classList.add('active');
     }
 
-    // ── Format Toggle ──
-    function selectFormat(btn) {
-        document.querySelectorAll('[data-format]').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        const format = btn.dataset.format;
-        setVal('reportFormat', format);
+    // ── Format & Institution Subsection Helpers ──
+    function getEffectiveFormat() {
+        const format = getVal('reportFormat');
+        if (format === 'project_report') {
+            return getVal('projectTemplate') || 'project_report';
+        }
+        return format;
+    }
 
-        // Toggle UI Visibility
-        document.getElementById('eventInputs').classList.toggle('hidden', format !== 'event_report');
-        document.getElementById('projectInputs').classList.toggle('hidden', format !== 'project_report');
-        
-        // Fields inside edit tab
-        document.getElementById('eventEditFields').classList.toggle('hidden', format !== 'event_report');
-        document.getElementById('projectEditFields').classList.toggle('hidden', format !== 'project_report');
-        document.getElementById('eventAttendance').classList.toggle('hidden', format !== 'event_report');
-        document.getElementById('projectPlaceholder').classList.toggle('hidden', format !== 'project_report');
-        
-        updateDocTitle();
-        triggerAutosave();
-
-        // Clear preview on format switch
+    function clearPreviewFrame() {
         const iframe = document.getElementById('reportFrame');
         if (iframe && iframe.contentWindow) {
             iframe.contentWindow.document.open();
             iframe.contentWindow.document.write('');
             iframe.contentWindow.document.close();
         }
+    }
+
+    function syncFormatVisibility() {
+        const format = getVal('reportFormat');
+        const effective = getEffectiveFormat();
+        const isEvent = format === 'event_report';
+        const isProject = format === 'project_report';
+        const isRscoe = effective === 'rscoe_project_report';
+
+        document.getElementById('eventInputs').classList.toggle('hidden', !isEvent);
+        document.getElementById('projectInputs').classList.toggle('hidden', !isProject);
+        document.getElementById('eventEditFields').classList.toggle('hidden', !isEvent);
+        document.getElementById('projectEditFields').classList.toggle('hidden', !isProject);
+        document.getElementById('eventAttendance').classList.toggle('hidden', !isEvent);
+        document.getElementById('projectPlaceholder').classList.toggle('hidden', !isProject);
+
+        const rscoeExtra = document.getElementById('rscoeExtraFields');
+        if (rscoeExtra) rscoeExtra.classList.toggle('hidden', !isRscoe);
+        const rscoeMedia = document.getElementById('rscoeMediaFields');
+        if (rscoeMedia) rscoeMedia.classList.toggle('hidden', !isRscoe);
+    }
+
+    function selectFormat(btn) {
+        document.querySelectorAll('[data-format]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        setVal('reportFormat', btn.dataset.format);
+
+        syncFormatVisibility();
+        updateDocTitle();
+        triggerAutosave();
+        clearPreviewFrame();
+    }
+
+    function selectProjectTemplate(btn) {
+        document.querySelectorAll('[data-proj-tpl]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        setVal('projectTemplate', btn.dataset.projTpl);
+
+        syncFormatVisibility();
+        updateDocTitle();
+        triggerAutosave();
+        clearPreviewFrame();
     }
 
     // ── Category Toggle ──
@@ -1035,6 +1103,7 @@
     async function generateAll() {
         const apiKey = (getVal('apiKey') || '').trim();
         const format = getVal('reportFormat');
+        const effectiveFormat = getEffectiveFormat();
         const desc = (format === 'event_report' ? getVal('eventDescription') : getVal('projectDescription')) || '';
         const btn = document.getElementById('genBtn');
         
@@ -1082,7 +1151,7 @@
                     api_key: apiKey, 
                     description: desc, 
                     event_category: getVal('eventCategory'),
-                    report_format: format,
+                    report_format: effectiveFormat,
                     existing_data: Object.keys(generatedData).length > 0 ? generatedData : null
                 })
             });
@@ -1091,7 +1160,7 @@
             
             generatedData = data;
 
-            if (format === 'event_report') {
+            if (effectiveFormat === 'event_report') {
                 const fields = [
                     'event_name', 'event_date', 'event_duration', 'event_type', 
                     'organized_by', 'coordinators', 'introduction', 'details_of_the_event',
@@ -1099,10 +1168,11 @@
                 ];
                 fields.forEach(f => { if (data[f]) setVal(f, data[f]); });
             } else {
+                const defaultDep = effectiveFormat === 'rscoe_project_report' ? 'Computer Engineering' : 'Advance Computing';
                 setVal('proj_title', data.title);
                 setVal('proj_type', data.project_type);
                 setVal('proj_branch', data.branch);
-                setVal('proj_dep_name', data.dep_name || 'Advance Computing');
+                setVal('proj_dep_name', data.dep_name || defaultDep);
                 setVal('proj_session', data.session);
                 setVal('proj_prof', data.professor_name);
                 setVal('proj_desig', data.professor_designation);
@@ -1124,8 +1194,21 @@
                 setVal('proj_refs', (data.references || []).join('\n'));
                 
                 if (data.students && Array.isArray(data.students)) {
-                    const studentsCSV = data.students.map(s => `${s.name}, ${s.reg_no}, ${s.roll_no}`).join('\n');
+                    const studentsCSV = data.students.map(s => `${s.name || ''}, ${s.reg_no || s.prn || ''}, ${s.roll_no || ''}`).join('\n');
                     setVal('studentDetails', studentsCSV);
+                }
+
+                if (effectiveFormat === 'rscoe_project_report') {
+                    setVal('rscoe_degree', data.degree || 'Bachelor of Technology');
+                    setVal('rscoe_hod_name', data.department_head_name || '');
+                    setVal('rscoe_hod_desig', data.department_head_designation || '');
+                    setVal('rscoe_coord_name', data.project_coordinator_name || '');
+                    setVal('rscoe_director_name', data.director_name || '');
+                    setVal('rscoe_decl_date', data.declaration_date || '');
+                    setVal('rscoe_cert_date', data.certificate_date || '');
+                    setVal('rscoe_ack_content', data.acknowledgement_content || '');
+                    setVal('rscoe_nomenclature', formatNomenclatureText(data.nomenclature));
+                    setVal('rscoe_publications', (data.publications || []).join('\n'));
                 }
             }
 
@@ -1145,7 +1228,7 @@
         }
     }
 
-    // ── Parsing ──
+    // ── Parsing & Shared Payload Builder ──
     function parseCSV(text) {
         if (!text || !text.trim()) return [];
         return text.split('\n')
@@ -1159,12 +1242,32 @@
             });
     }
 
-    // ── Render ──
-    async function renderPreview() {
-        const format = getVal('reportFormat');
-        let data = { report_format: format };
+    function formatNomenclatureText(items) {
+        if (!Array.isArray(items) || items.length === 0) return '';
+        return items.map(item => `${item.symbol || ''} | ${item.description || ''}`).join('\n');
+    }
 
-        if (format === 'event_report') {
+    function parseNomenclatureText(text) {
+        if (!text || !text.trim()) return [];
+        return text.split('\n')
+            .map(line => line.trim())
+            .filter(Boolean)
+            .map(line => {
+                const sep = line.includes('|') ? '|' : (line.includes(':') ? ':' : null);
+                if (!sep) return { symbol: line, description: '' };
+                const idx = line.indexOf(sep);
+                return {
+                    symbol: line.slice(0, idx).trim(),
+                    description: line.slice(idx + 1).trim()
+                };
+            });
+    }
+
+    function buildReportPayload() {
+        const effectiveFormat = getEffectiveFormat();
+        const data = { report_format: effectiveFormat };
+
+        if (effectiveFormat === 'event_report') {
             Object.assign(data, {
                 event_name: getVal('event_name'),
                 event_date: getVal('event_date'),
@@ -1186,35 +1289,62 @@
                 attendance: parseCSV(getVal('participantsLog')),
                 image_placeholder: getVal('image_placeholder') || 'images/placeholder.png'
             });
-        } else {
+            return data;
+        }
+
+        Object.assign(data, {
+            title: getVal('proj_title'),
+            project_type: getVal('proj_type'),
+            branch: getVal('proj_branch'),
+            dep_name: getVal('proj_dep_name'),
+            session: getVal('proj_session'),
+            professor_name: getVal('proj_prof'),
+            professor_designation: getVal('proj_desig'),
+            abstract_title: getVal('proj_abs_title'),
+            abstract_content: getVal('proj_abs_content'),
+            keywords: getVal('proj_keywords'),
+            chapter_1_title: getVal('ch1_title'),
+            chapter_1_content: getVal('ch1_content'),
+            chapter_2_title: getVal('ch2_title'),
+            chapter_2_content: getVal('ch2_content'),
+            chapter_3_title: getVal('ch3_title'),
+            chapter_3_content: getVal('ch3_content'),
+            chapter_4_title: getVal('ch4_title'),
+            chapter_4_content: getVal('ch4_content'),
+            chapter_5_title: getVal('ch5_title'),
+            chapter_5_content: getVal('ch5_content'),
+            chapter_6_title: getVal('ch6_title'),
+            chapter_6_content: getVal('ch6_content'),
+            references: getVal('proj_refs').split('\n').filter(r => r.trim()),
+            students: parseCSV(getVal('studentDetails')),
+            certificate_students_text: generatedData.certificate_students_text
+        });
+
+        if (effectiveFormat === 'rscoe_project_report') {
             Object.assign(data, {
-                title: getVal('proj_title'),
-                project_type: getVal('proj_type'),
-                branch: getVal('proj_branch'),
-                dep_name: getVal('proj_dep_name'),
-                session: getVal('proj_session'),
-                professor_name: getVal('proj_prof'),
-                professor_designation: getVal('proj_desig'),
-                abstract_title: getVal('proj_abs_title'),
-                abstract_content: getVal('proj_abs_content'),
-                keywords: getVal('proj_keywords'),
-                chapter_1_title: getVal('ch1_title'),
-                chapter_1_content: getVal('ch1_content'),
-                chapter_2_title: getVal('ch2_title'),
-                chapter_2_content: getVal('ch2_content'),
-                chapter_3_title: getVal('ch3_title'),
-                chapter_3_content: getVal('ch3_content'),
-                chapter_4_title: getVal('ch4_title'),
-                chapter_4_content: getVal('ch4_content'),
-                chapter_5_title: getVal('ch5_title'),
-                chapter_5_content: getVal('ch5_content'),
-                chapter_6_title: getVal('ch6_title'),
-                chapter_6_content: getVal('ch6_content'),
-                references: getVal('proj_refs').split('\n').filter(r => r.trim()),
-                students: parseCSV(getVal('studentDetails')),
-                certificate_students_text: generatedData.certificate_students_text
+                degree: getVal('rscoe_degree') || 'Bachelor of Technology',
+                department_head_name: getVal('rscoe_hod_name'),
+                department_head_designation: getVal('rscoe_hod_desig'),
+                project_coordinator_name: getVal('rscoe_coord_name'),
+                director_name: getVal('rscoe_director_name'),
+                declaration_date: getVal('rscoe_decl_date'),
+                certificate_date: getVal('rscoe_cert_date'),
+                acknowledgement_content: getVal('rscoe_ack_content'),
+                nomenclature: parseNomenclatureText(getVal('rscoe_nomenclature')),
+                publications: getVal('rscoe_publications').split('\n').map(p => p.trim()).filter(Boolean),
+                figures: generatedData.figures || [],
+                tables: generatedData.tables || [],
+                annexures: generatedData.annexures || [],
+                contributions: generatedData.contributions || [],
+                logo_url: getVal('rscoe_logo_url') || ''
             });
         }
+        return data;
+    }
+
+    // ── Render ──
+    async function renderPreview() {
+        const data = buildReportPayload();
 
         try {
             const res = await fetch('/render', {
@@ -1261,60 +1391,8 @@
 
     // ── Export to Word ──
     async function exportToWord() {
-        const format = getVal('reportFormat');
-        let data = { report_format: format };
-
-        if (format === 'event_report') {
-            Object.assign(data, {
-                event_name: getVal('event_name'),
-                event_date: getVal('event_date'),
-                event_duration: getVal('event_duration'),
-                event_type: getVal('event_type'),
-                organized_by: getVal('organized_by'),
-                coordinators: getVal('coordinators'),
-                introduction: getVal('introduction'),
-                details_of_the_event: getVal('details_of_the_event'),
-                description_of_the_event: getVal('description_of_the_event'),
-                beneficiaries: getVal('beneficiaries'),
-                session_overview: getVal('session_overview'),
-                conclusion: getVal('conclusion'),
-                key_highlights: generatedData.key_highlights || [],
-                learning_outcome_1: generatedData.learning_outcome_1,
-                learning_outcome_2: generatedData.learning_outcome_2,
-                learning_outcome_3: generatedData.learning_outcome_3,
-                learning_outcome_4: generatedData.learning_outcome_4,
-                attendance: parseCSV(getVal('participantsLog')),
-                image_placeholder: getVal('image_placeholder') || 'images/placeholder.png'
-            });
-        } else {
-            Object.assign(data, {
-                title: getVal('proj_title'),
-                project_type: getVal('proj_type'),
-                branch: getVal('proj_branch'),
-                dep_name: getVal('proj_dep_name'),
-                session: getVal('proj_session'),
-                professor_name: getVal('proj_prof'),
-                professor_designation: getVal('proj_desig'),
-                abstract_title: getVal('proj_abs_title'),
-                abstract_content: getVal('proj_abs_content'),
-                keywords: getVal('proj_keywords'),
-                chapter_1_title: getVal('ch1_title'),
-                chapter_1_content: getVal('ch1_content'),
-                chapter_2_title: getVal('ch2_title'),
-                chapter_2_content: getVal('ch2_content'),
-                chapter_3_title: getVal('ch3_title'),
-                chapter_3_content: getVal('ch3_content'),
-                chapter_4_title: getVal('ch4_title'),
-                chapter_4_content: getVal('ch4_content'),
-                chapter_5_title: getVal('ch5_title'),
-                chapter_5_content: getVal('ch5_content'),
-                chapter_6_title: getVal('ch6_title'),
-                chapter_6_content: getVal('ch6_content'),
-                references: getVal('proj_refs').split('\n').filter(r => r.trim()),
-                students: parseCSV(getVal('studentDetails')),
-                certificate_students_text: generatedData.certificate_students_text
-            });
-        }
+        const data = buildReportPayload();
+        const format = data.report_format;
 
         try {
             const res = await fetch('/export-docx', {
@@ -1323,7 +1401,10 @@
                 body: JSON.stringify(data)
             });
             
-            if (!res.ok) throw new Error('Export failed');
+            if (!res.ok) {
+                const errData = await res.json().catch(() => ({}));
+                throw new Error(errData.error || 'Export failed');
+            }
             
             const blob = await res.blob();
             const url = window.URL.createObjectURL(blob);
@@ -1373,12 +1454,14 @@
             const state = {
                 apiKey: getVal('apiKey'),
                 reportFormat: getVal('reportFormat'),
+                projectTemplate: getVal('projectTemplate'),
                 eventCategory: getVal('eventCategory'),
                 eventDescription: getVal('eventDescription'),
                 projectDescription: getVal('projectDescription'),
                 studentDetails: getVal('studentDetails'),
                 participantsLog: getVal('participantsLog'),
                 image_placeholder: getVal('image_placeholder'),
+                rscoe_logo_url: getVal('rscoe_logo_url'),
                 generatedData: generatedData,
                 // Event fields
                 event_name: getVal('event_name'),
@@ -1416,7 +1499,18 @@
                 ch5_content: getVal('ch5_content'),
                 ch6_title: getVal('ch6_title'),
                 ch6_content: getVal('ch6_content'),
-                proj_refs: getVal('proj_refs')
+                proj_refs: getVal('proj_refs'),
+                // RSCOE fields
+                rscoe_degree: getVal('rscoe_degree'),
+                rscoe_hod_name: getVal('rscoe_hod_name'),
+                rscoe_hod_desig: getVal('rscoe_hod_desig'),
+                rscoe_coord_name: getVal('rscoe_coord_name'),
+                rscoe_director_name: getVal('rscoe_director_name'),
+                rscoe_decl_date: getVal('rscoe_decl_date'),
+                rscoe_cert_date: getVal('rscoe_cert_date'),
+                rscoe_ack_content: getVal('rscoe_ack_content'),
+                rscoe_nomenclature: getVal('rscoe_nomenclature'),
+                rscoe_publications: getVal('rscoe_publications')
             };
             localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
             setTimeout(() => setAutosaveStatus(false), 300);
@@ -1454,20 +1548,22 @@
                 if (key !== 'generatedData') setVal(key, state[key]);
             });
 
-            // Restore Format button UI
+            // Restore Format & Institution Template UI
             if (state.reportFormat) {
                 const formatBtn = document.querySelector(`[data-format="${state.reportFormat}"]`);
                 if (formatBtn) {
                     document.querySelectorAll('[data-format]').forEach(b => b.classList.remove('active'));
                     formatBtn.classList.add('active');
-                    document.getElementById('eventInputs').classList.toggle('hidden', state.reportFormat !== 'event_report');
-                    document.getElementById('projectInputs').classList.toggle('hidden', state.reportFormat !== 'project_report');
-                    document.getElementById('eventEditFields').classList.toggle('hidden', state.reportFormat !== 'event_report');
-                    document.getElementById('projectEditFields').classList.toggle('hidden', state.reportFormat !== 'project_report');
-                    document.getElementById('eventAttendance').classList.toggle('hidden', state.reportFormat !== 'event_report');
-                    document.getElementById('projectPlaceholder').classList.toggle('hidden', state.reportFormat !== 'project_report');
                 }
             }
+            if (state.projectTemplate) {
+                const tplBtn = document.querySelector(`[data-proj-tpl="${state.projectTemplate}"]`);
+                if (tplBtn) {
+                    document.querySelectorAll('[data-proj-tpl]').forEach(b => b.classList.remove('active'));
+                    tplBtn.classList.add('active');
+                }
+            }
+            syncFormatVisibility();
 
             // Restore Category button UI
             if (state.eventCategory) {
