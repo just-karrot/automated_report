@@ -421,8 +421,10 @@ def render_report_preview():
 
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
-from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
 from docx.enum.section import WD_SECTION
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from lxml import html
 
 def add_html_to_docx(html_content, doc_or_cell):
@@ -533,14 +535,486 @@ def add_html_to_docx(html_content, doc_or_cell):
 
     process_element(tree, doc_or_cell)
 
+RSCOE_BLUE = RGBColor(47, 84, 150)  # #2F5496 matching Final Project-1.pdf
+
+
+def _set_page_border(section):
+    """Apply a crisp 0.75pt solid black page border around an A4 section."""
+    sectPr = section._sectPr
+    pgBorders = OxmlElement('w:pgBorders')
+    pgBorders.set(qn('w:offsetFrom'), 'page')
+    for edge in ('top', 'left', 'bottom', 'right'):
+        el = OxmlElement(f'w:{edge}')
+        el.set(qn('w:val'), 'single')
+        el.set(qn('w:sz'), '6')
+        el.set(qn('w:space'), '24')
+        el.set(qn('w:color'), '000000')
+        pgBorders.append(el)
+
+    # Place pgBorders before w:docGrid if present to respect OOXML element order
+    docGrid = sectPr.find(qn('w:docGrid'))
+    if docGrid is not None:
+        sectPr.insert(list(sectPr).index(docGrid), pgBorders)
+    else:
+        sectPr.append(pgBorders)
+
+
+def _configure_rscoe_section(section):
+    """Configure A4 dimensions, RSCOE margins, and outer page border for a section."""
+    section.page_width = Inches(8.27)
+    section.page_height = Inches(11.69)
+    section.top_margin = Inches(1.0)
+    section.bottom_margin = Inches(1.1)
+    section.left_margin = Inches(1.35)
+    section.right_margin = Inches(0.8)
+    _set_page_border(section)
+
+
+def _add_page_number_field(paragraph):
+    """Append a centered Word PAGE field to a footer paragraph."""
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fldSimple = OxmlElement('w:fldSimple')
+    fldSimple.set(qn('w:instr'), 'PAGE')
+    run_el = OxmlElement('w:r')
+    rPr = OxmlElement('w:rPr')
+    sz = OxmlElement('w:sz')
+    sz.set(qn('w:val'), '22')  # 11pt
+    rPr.append(sz)
+    run_el.append(rPr)
+    fldSimple.append(run_el)
+    paragraph._p.append(fldSimple)
+
+
+def _add_rscoe_running_header_footer(section, title, session):
+    """Configure running header (Title | ACADEMIC YEAR) and centered PAGE footer for body pages."""
+    section.header.is_linked_to_previous = False
+    section.footer.is_linked_to_previous = False
+
+    hp = section.header.paragraphs[0]
+    hp.paragraph_format.tab_stops.add_tab_stop(Inches(6.12), WD_TAB_ALIGNMENT.RIGHT)
+    r_left = hp.add_run(f"{title}\t")
+    r_left.font.name = "Times New Roman"
+    r_left.font.size = Pt(9.5)
+    r_right = hp.add_run(f"ACADEMIC YEAR {session}")
+    r_right.font.name = "Times New Roman"
+    r_right.font.size = Pt(9.5)
+
+    fp = section.footer.paragraphs[0]
+    _add_page_number_field(fp)
+
+
+def _add_styled_p(
+    doc,
+    text="",
+    align=WD_ALIGN_PARAGRAPH.LEFT,
+    bold=False,
+    italic=False,
+    underline=False,
+    size_pt=12,
+    color=None,
+    space_before=0,
+    space_after=4,
+    first_line_indent_in=0,
+):
+    """Add a formatted Times New Roman paragraph concisely."""
+    p = doc.add_paragraph()
+    p.alignment = align
+    p.paragraph_format.space_before = Pt(space_before)
+    p.paragraph_format.space_after = Pt(space_after)
+    if first_line_indent_in:
+        p.paragraph_format.first_line_indent = Inches(first_line_indent_in)
+    if text:
+        r = p.add_run(text)
+        r.bold = bold
+        r.italic = italic
+        r.underline = underline
+        r.font.name = "Times New Roman"
+        r.font.size = Pt(size_pt)
+        if color is not None:
+            r.font.color.rgb = color
+    return p
+
+
+def _add_rscoe_blue_heading(doc, text, size_pt=16, space_after=14):
+    """Add centered bold RSCOE steel-blue (#2F5496) heading."""
+    return _add_styled_p(
+        doc,
+        text,
+        align=WD_ALIGN_PARAGRAPH.CENTER,
+        bold=True,
+        size_pt=size_pt,
+        color=RSCOE_BLUE,
+        space_after=space_after,
+    )
+
+
+def _resolve_rscoe_logo_stream(data):
+    """Resolve RSCOE cover logo into a BytesIO stream from uploaded data-URI or static file."""
+    logo_url = data.get("logo_url") or ""
+    if isinstance(logo_url, str) and logo_url.startswith("data:image") and "," in logo_url:
+        try:
+            encoded = logo_url.split(",", 1)[1]
+            return io.BytesIO(base64.b64decode(encoded))
+        except Exception:
+            pass
+    if isinstance(logo_url, str) and logo_url.startswith("/static/"):
+        rel = logo_url[len("/static/"):].lstrip("/")
+        disk_path = os.path.join(app.static_folder, *rel.split("/"))
+        if os.path.exists(disk_path):
+            with open(disk_path, "rb") as f:
+                return io.BytesIO(f.read())
+    images_dir = os.path.join(app.static_folder, "images")
+    for ext in ("png", "jpg", "jpeg", "webp"):
+        candidate = os.path.join(images_dir, f"rscoe_logo.{ext}")
+        if os.path.exists(candidate):
+            with open(candidate, "rb") as f:
+                return io.BytesIO(f.read())
+    return None
+
+
+def _add_bordered_table(doc, headers, rows, col_center_all=True):
+    """Create a Table Grid table with bold centered header cells."""
+    table = doc.add_table(rows=1, cols=len(headers))
+    table.style = "Table Grid"
+    hdr_cells = table.rows[0].cells
+    for idx, hdr in enumerate(headers):
+        p = hdr_cells[idx].paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r = p.add_run(str(hdr))
+        r.bold = True
+        r.font.name = "Times New Roman"
+        r.font.size = Pt(11.5)
+    for row_vals in rows:
+        cells = table.add_row().cells
+        for idx, val in enumerate(row_vals):
+            p = cells[idx].paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER if (col_center_all or idx == 0) else WD_ALIGN_PARAGRAPH.LEFT
+            r = p.add_run(str(val if val is not None else ""))
+            r.font.name = "Times New Roman"
+            r.font.size = Pt(11.5)
+    return table
+
+
+def _remove_table_borders(table):
+    """Strip all visible borders from a signature/layout table."""
+    tblPr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "none")
+        borders.append(el)
+    tblPr.append(borders)
+
+
+def _add_rscoe_cover_page(doc, data, students, title, project_type, degree, branch, dep_name, session, guide, logo_bytes):
+    """Render one full RSCOE cover page (used for both Outer Cover and Inner Cover)."""
+    _add_styled_p(doc, f"A {project_type.upper()} REPORT ON", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=10)
+    _add_styled_p(doc, title.upper(), WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=17, space_after=12)
+
+    submitted_lines = [
+        "SUBMITTED TO",
+        "JSPM’S RAJARSHI SHAHU COLLEGE OF ENGINEERING",
+        "(AN INSTITUTE AFFILIATED TO THE SAVITRIBAI PHULE",
+        "PUNE UNIVERSITY, PUNE)",
+        "IN THE PARTIAL FULFILLMENT OF THE REQUIREMENTS",
+        "FOR THE AWARD OF",
+    ]
+    for line in submitted_lines:
+        _add_styled_p(doc, line, WD_ALIGN_PARAGRAPH.CENTER, size_pt=11.5, space_after=2)
+
+    _add_styled_p(doc, degree, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=16, space_before=6, space_after=2)
+    _add_styled_p(doc, "in", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=2)
+    _add_styled_p(doc, branch, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=16, space_after=10)
+
+    _add_styled_p(doc, "By", WD_ALIGN_PARAGRAPH.CENTER, bold=True, italic=True, size_pt=11.5, space_after=4)
+    for student in students:
+        prn_val = student.get("reg_no") or student.get("prn") or ""
+        label = f"{str(student.get('name', '')).upper()} ({prn_val})" if prn_val else str(student.get("name", "")).upper()
+        _add_styled_p(doc, label, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=11.5, space_after=2)
+
+    if logo_bytes is not None:
+        logo_bytes.seek(0)
+        p_logo = doc.add_paragraph()
+        p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p_logo.paragraph_format.space_before = Pt(8)
+        p_logo.paragraph_format.space_after = Pt(8)
+        p_logo.add_run().add_picture(logo_bytes, width=Inches(1.25))
+    else:
+        _add_styled_p(doc, "[COLLEGE LOGO]", WD_ALIGN_PARAGRAPH.CENTER, size_pt=10, space_before=12, space_after=12)
+
+    _add_styled_p(doc, "under the guidance of", WD_ALIGN_PARAGRAPH.CENTER, size_pt=11.5, space_after=2)
+    _add_styled_p(doc, guide, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=10)
+
+    _add_styled_p(doc, f"Department of {dep_name}", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=2)
+    _add_styled_p(doc, "JSPM’s Rajarshi Shahu College of Engineering", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=2)
+    _add_styled_p(doc, "Tathawade, Pune 411033 (India)", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=2)
+    _add_styled_p(doc, "(An Autonomous Institute Affiliated to Savitribai Phule Pune University, Pune)", WD_ALIGN_PARAGRAPH.CENTER, size_pt=10.5, space_after=4)
+    _add_styled_p(doc, f"Year {session}", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=6)
+    copyright_yr = data.get("copyright_year") or session
+    _add_styled_p(doc, f"© JSPM’s Rajarshi Shahu College of Engineering {copyright_yr}", WD_ALIGN_PARAGRAPH.CENTER, size_pt=10, space_after=0)
+
+
+def export_rscoe_project_docx(doc, data):
+    """Build a complete RSCOE B.Tech Project Report Word document matching Final Project-1.pdf."""
+    title = data.get("title") or "[PROJECT TITLE]"
+    project_type = data.get("project_type") or "Project"
+    degree = data.get("degree") or "Bachelor of Technology"
+    branch = data.get("branch") or "Computer Engineering"
+    dep_name = data.get("dep_name") or data.get("department") or branch
+    session = data.get("session") or data.get("academic_year") or "2025-26"
+    guide = data.get("professor_name") or data.get("project_guide_name") or "__________________________"
+    guide_desig = data.get("professor_designation") or data.get("project_guide_designation") or "Project Guide"
+    students = data.get("students") or []
+    logo_bytes = _resolve_rscoe_logo_stream(data)
+
+    # Section 0 (Frontmatter pages 1-5: no header, no page number)
+    front_section = doc.sections[0]
+    _configure_rscoe_section(front_section)
+
+    # Page 1: Outer Cover
+    _add_rscoe_cover_page(doc, data, students, title, project_type, degree, branch, dep_name, session, guide, logo_bytes)
+    doc.add_page_break()
+
+    # Page 2: Inner Cover
+    _add_rscoe_cover_page(doc, data, students, title, project_type, degree, branch, dep_name, session, guide, logo_bytes)
+    doc.add_page_break()
+
+    # Page 3: Declaration
+    _add_styled_p(doc, "JSPM’s Rajarshi Shahu College of Engineering, Pune", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=2)
+    _add_styled_p(doc, f"Department of {dep_name}", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=14)
+    _add_styled_p(doc, "Declaration", WD_ALIGN_PARAGRAPH.CENTER, bold=True, underline=True, size_pt=15, space_after=16)
+
+    decl_p = _add_styled_p(doc, "", WD_ALIGN_PARAGRAPH.JUSTIFY, first_line_indent_in=0.35, space_after=14)
+    decl_p.add_run(f"We, the students of B.Tech final year ({branch}), hereby declare that this project work titled “")
+    r_title = decl_p.add_run(title.upper())
+    r_title.bold = True
+    decl_p.add_run(
+        f"” is carried out by us in the Department of {dep_name} of JSPM’s Rajarshi Shahu College of Engineering, Pune. "
+        "The work is original and has not been submitted earlier, whole or in part, for the award of any degree/diploma at this or any other Institution/University."
+    )
+
+    decl_rows = [
+        [f"{idx:02d}", s.get("reg_no") or s.get("prn") or "", str(s.get("name", "")).upper(), ""]
+        for idx, s in enumerate(students, 1)
+    ] or [["01", "", "", ""]]
+    _add_bordered_table(doc, ["Sr. No", "PRN", "Names", "Signature"], decl_rows, col_center_all=True)
+    _add_styled_p(doc, f"Date: {data.get('declaration_date') or '____________________'}", space_before=16)
+    doc.add_page_break()
+
+    # Page 4: Certificate
+    _add_styled_p(doc, "JSPM’s Rajarshi Shahu College of Engineering, Pune", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=14, space_after=2)
+    _add_styled_p(doc, f"Department of {dep_name}", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=14)
+    _add_styled_p(doc, "Certificate", WD_ALIGN_PARAGRAPH.CENTER, bold=True, underline=True, size_pt=15, space_after=16)
+
+    student_names = ", ".join(str(s.get("name", "")).upper() for s in students if s.get("name")) or "[STUDENTS]"
+    cert_p = _add_styled_p(doc, "", WD_ALIGN_PARAGRAPH.JUSTIFY, first_line_indent_in=0.35, space_after=24)
+    cert_p.add_run("This is to certify that the project titled “")
+    rt = cert_p.add_run(title.upper())
+    rt.bold = True
+    cert_p.add_run("”, submitted by ")
+    rs = cert_p.add_run(student_names)
+    rs.bold = True
+    cert_p.add_run(
+        f" in partial fulfillment of the requirements for the award of the degree of {degree} in {branch}, "
+        "JSPM’s Rajarshi Shahu College of Engineering, Pune. The work is comprehensive, complete, and fit for final evaluation."
+    )
+
+    hod_name = data.get("department_head_name") or "__________________________"
+    hod_desig = data.get("department_head_designation") or f"Head, Department of {dep_name}"
+    coord_name = data.get("project_coordinator_name") or "__________________________"
+    director_name = data.get("director_name") or "__________________________"
+
+    sig_table = doc.add_table(rows=2, cols=2)
+    _remove_table_borders(sig_table)
+    sig_entries = [
+        (0, 0, guide, f"{guide_desig}, Dept. of {dep_name}, RSCOE, Pune"),
+        (0, 1, hod_name, hod_desig),
+        (1, 0, coord_name, "Project Coordinator"),
+        (1, 1, director_name, "Director, RSCOE"),
+    ]
+    for r_idx, c_idx, name_line, role_line in sig_entries:
+        cell_p = sig_table.cell(r_idx, c_idx).paragraphs[0]
+        cell_p.paragraph_format.space_before = Pt(28)
+        cell_p.paragraph_format.space_after = Pt(12)
+        rn = cell_p.add_run(f"{name_line}\n")
+        rn.bold = True
+        cell_p.add_run(role_line)
+
+    _add_styled_p(doc, "Place: Tathawade, Pune", space_before=24, space_after=4)
+    _add_styled_p(doc, f"Date: {data.get('certificate_date') or '____________________'}")
+    doc.add_page_break()
+
+    # Page 5: Examiner's Approval
+    _add_styled_p(doc, title.upper(), WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=15, space_before=10, space_after=24)
+    _add_styled_p(doc, "Examiner’s Approval", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=20)
+    _add_styled_p(doc, degree, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=12, space_after=8)
+    _add_styled_p(doc, f"Academic Year {session}", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=12, space_after=32)
+
+    _add_styled_p(doc, "Examiner’s:", space_after=8)
+    _add_styled_p(doc, "    1. External Examiner: .........................................................", space_after=8)
+    _add_styled_p(doc, "    2. Internal Examiner: ..........................................................", space_after=28)
+    _add_styled_p(doc, f"DATE: {data.get('certificate_date') or '____________________'}", space_after=6)
+    _add_styled_p(doc, "PLACE: TATHAWADE, PUNE", space_after=28)
+    for s in students:
+        prn_val = s.get("reg_no") or s.get("prn") or ""
+        lbl = f"{str(s.get('name', '')).upper()} ({prn_val})" if prn_val else str(s.get("name", "")).upper()
+        _add_styled_p(doc, lbl, bold=True, space_after=3)
+
+    # Section 1 (Page 6+: running header + centered page number footer)
+    body_section = doc.add_section(WD_SECTION.NEW_PAGE)
+    _configure_rscoe_section(body_section)
+    _add_rscoe_running_header_footer(body_section, title, session)
+
+    # Acknowledgement
+    ack = data.get("acknowledgement_content")
+    if ack:
+        _add_rscoe_blue_heading(doc, "ACKNOWLEDGEMENT")
+        add_html_to_docx(ack, doc)
+        for s in students:
+            prn_val = s.get("reg_no") or s.get("prn") or ""
+            lbl = f"{str(s.get('name', '')).upper()} ({prn_val})" if prn_val else str(s.get("name", "")).upper()
+            _add_styled_p(doc, lbl, bold=True, space_before=4, space_after=2)
+        doc.add_page_break()
+
+    # Abstract
+    _add_rscoe_blue_heading(doc, str(data.get("abstract_title") or "ABSTRACT").upper())
+    add_html_to_docx(data.get("abstract_content", ""), doc)
+    if data.get("keywords"):
+        kp = _add_styled_p(doc, "", WD_ALIGN_PARAGRAPH.JUSTIFY, space_before=8)
+        rk = kp.add_run("Keywords: ")
+        rk.bold = True
+        rk.italic = True
+        kp.add_run(data.get("keywords", ""))
+    doc.add_page_break()
+
+    # List of Figures
+    _add_rscoe_blue_heading(doc, "LIST OF FIGURES")
+    fig_rows = [
+        [f.get("number") or idx, f.get("title", ""), f.get("page", "")]
+        for idx, f in enumerate(data.get("figures") or [], 1)
+    ] or [["1", "", ""], ["2", "", ""]]
+    _add_bordered_table(doc, ["FIGURES", "TITLE", "PAGES"], fig_rows)
+    doc.add_page_break()
+
+    # List of Tables
+    _add_rscoe_blue_heading(doc, "LIST OF TABLES")
+    tbl_rows = [
+        [t.get("number") or idx, t.get("title", ""), t.get("page", "")]
+        for idx, t in enumerate(data.get("tables") or [], 1)
+    ] or [["1", "", ""], ["2", "", ""]]
+    _add_bordered_table(doc, ["TABLE", "TITLE", "PAGES"], tbl_rows)
+    doc.add_page_break()
+
+    # Nomenclature (when present)
+    nomenclature = data.get("nomenclature") or []
+    if nomenclature:
+        _add_rscoe_blue_heading(doc, "NOMENCLATURE")
+        nom_rows = [[idx, n.get("symbol", ""), n.get("description", "")] for idx, n in enumerate(nomenclature, 1)]
+        _add_bordered_table(doc, ["Sr. No.", "Symbol / Abbreviation", "Description"], nom_rows, col_center_all=False)
+        doc.add_page_break()
+
+    # List of Publications
+    _add_rscoe_blue_heading(doc, "LIST OF PUBLICATIONS")
+    pubs = data.get("publications") or []
+    if pubs:
+        for idx, pub in enumerate(pubs, 1):
+            _add_styled_p(doc, f"{idx}. {pub}", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+    else:
+        _add_styled_p(doc, "No publications listed.", space_after=6)
+    doc.add_page_break()
+
+    # Index
+    _add_rscoe_blue_heading(doc, "INDEX")
+    chapters_list = data.get("chapters") or []
+    index_rows = [
+        ["", "Cover page", ""],
+        ["", "Declaration", ""],
+        ["", "Certificate", ""],
+        ["", data.get("abstract_title") or "Abstract", "I"],
+        ["", "List of Tables", "II"],
+        ["", "List of Figures", "III"],
+        ["", "List of Publication", "IV"],
+    ]
+    if chapters_list:
+        for idx, ch in enumerate(chapters_list, 1):
+            index_rows.append([f"Chapter-{idx}", ch.get("title", ""), ""])
+    else:
+        for idx in range(1, 7):
+            ct = data.get(f"chapter_{idx}_title")
+            if ct:
+                desc_title = ct.split(":", 1)[1].strip() if ":" in ct else ct
+                index_rows.append([f"Chapter-{idx}", desc_title, ""])
+    index_rows.extend([["", "References", ""], ["", "Plagiarism Report", ""], ["", "Group Contribution Report", ""]])
+    _add_bordered_table(doc, ["Sr.No.", "Description", "Page no."], index_rows, col_center_all=False)
+    doc.add_page_break()
+
+    # Chapters
+    if chapters_list:
+        for ch in chapters_list:
+            _add_rscoe_blue_heading(doc, f"{ch.get('number', '')}\n{ch.get('title', '')}".strip())
+            add_html_to_docx(ch.get("content", ""), doc)
+            doc.add_page_break()
+    else:
+        for idx in range(1, 7):
+            ct = data.get(f"chapter_{idx}_title")
+            cc = data.get(f"chapter_{idx}_content", "")
+            if ct:
+                if ":" in ct:
+                    p1, p2 = ct.split(":", 1)
+                    heading_txt = f"{p1.strip().replace(' ', ' – ')}\n{p2.strip()}"
+                else:
+                    heading_txt = ct
+                _add_rscoe_blue_heading(doc, heading_txt)
+                add_html_to_docx(cc, doc)
+                doc.add_page_break()
+
+    # Annexures
+    for annex in data.get("annexures") or []:
+        _add_rscoe_blue_heading(doc, str(annex.get("title", "")).upper())
+        add_html_to_docx(annex.get("content", ""), doc)
+        doc.add_page_break()
+
+    # References
+    _add_rscoe_blue_heading(doc, "REFERENCES")
+    for idx, ref in enumerate(data.get("references") or [], 1):
+        _add_styled_p(doc, f"[{idx}] {ref}", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+    doc.add_page_break()
+
+    # Plagiarism Report
+    _add_rscoe_blue_heading(doc, "PLAGIARISM REPORT")
+    if data.get("plagiarism_report_content"):
+        add_html_to_docx(data["plagiarism_report_content"], doc)
+    else:
+        _add_styled_p(doc, "[Insert the plagiarism report here.]", WD_ALIGN_PARAGRAPH.CENTER, space_before=40)
+    doc.add_page_break()
+
+    # Group Contribution Report
+    _add_rscoe_blue_heading(doc, "GROUP CONTRIBUTION REPORT")
+    _add_styled_p(
+        doc,
+        "The successful completion of this project was made possible through the dedicated efforts, "
+        "teamwork, and coordination of all group members. The individual contributions of each member are presented below:",
+        WD_ALIGN_PARAGRAPH.JUSTIFY,
+        space_after=10,
+    )
+    contributions = data.get("contributions") or []
+    if not contributions and students:
+        eq_pct = round(100.0 / len(students), 1)
+        contributions = [{"student_name": s.get("name", ""), "percentage": f"{eq_pct}%"} for s in students if s.get("name")]
+
+    for c in contributions:
+        _add_styled_p(doc, f"{c.get('student_name', '')} ({c.get('percentage', '')})-", bold=True, space_after=4)
+
+    _add_styled_p(doc, "[Contribution of Group Members Pie Chart Placeholder]", WD_ALIGN_PARAGRAPH.CENTER, space_before=24, space_after=24)
+    if contributions:
+        contrib_rows = [[idx, c.get("student_name", ""), c.get("percentage", "")] for idx, c in enumerate(contributions, 1)]
+        _add_bordered_table(doc, ["Sr. No.", "Student Name", "Contribution (%)"], contrib_rows, col_center_all=False)
+
+
 @app.route('/export-docx', methods=['POST'])
 def export_docx():
     data = request.json or {}
     report_format = data.get('report_format', 'event_report')
-    if report_format == 'rscoe_project_report':
-        return jsonify({
-            'error': 'Word (.docx) export for RSCOE Project Report is not yet implemented. Please use Print / PDF for now.'
-        }), 400
     doc = Document()
     
     # Global Style Settings
@@ -561,7 +1035,11 @@ def export_docx():
         else:
             h_font.size = Pt(14)
 
-    if report_format == 'project_report':
+    if report_format == 'rscoe_project_report':
+        report_name = data.get('title', 'RSCOE_Project_Report')
+        export_rscoe_project_docx(doc, data)
+
+    elif report_format == 'project_report':
         report_name = data.get('title', 'Project_Report')
         
         # Configure Footer for all pages except the first

@@ -3,9 +3,19 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ title }}</title>
+    <title>{{ title or 'RSCOE Project Report' }}</title>
+    {# Resolve uniform project variables with legacy RSCOE fallbacks #}
+    {% set effective_degree = degree or 'Bachelor of Technology' %}
+    {% set effective_branch = branch or 'Computer Engineering' %}
+    {% set effective_dep = dep_name or department or effective_branch %}
+    {% set effective_session = session or academic_year or '2025-26' %}
+    {% set effective_guide = professor_name or project_guide_name or '__________________________' %}
+    {% set effective_guide_desig = professor_designation or project_guide_designation or 'Project Guide' %}
+    {% set effective_project_type = project_type or 'Project' %}
+    {% set safe_header_title = (title or 'Project Report') | replace('\\', '\\\\') | replace('"', '\\"') %}
+    {% set safe_header_session = effective_session | replace('\\', '\\\\') | replace('"', '\\"') %}
+
     <style>
-        /* General setup: follow the supplied report-template typography. */
         * { box-sizing: border-box; }
 
         body {
@@ -14,38 +24,119 @@
             color: #000;
             line-height: 1.5;
             margin: 0 auto;
-            padding: 1in 0.8in 1.25in 1.5in;
+            padding: 18pt 0 32pt;
             max-width: 21cm;
-            background: #fff;
+            background: #e9e9ec;
         }
 
-        /* The source format specifies A4 with these margins:
-           Top 1 in, Bottom 1.25 in, Left 1.5 in, Right 0.8 in. */
+        /* CSS Paged Media matching Final Project-1.pdf */
         @page {
             size: A4;
-            margin: 1in 0.8in 1.25in 1.5in;
+            margin: 0.65in 0.55in 0.65in 0.95in;
+            padding: 0.28in 0.3in 0.28in 0.35in;
+            border: 1pt solid #000;
         }
 
+        @page front {
+            @top-left { content: none; }
+            @top-right { content: none; }
+            @bottom-center { content: none; }
+        }
+
+        @page main_body {
+            @top-left {
+                content: "{{ safe_header_title }}";
+                font-family: "Times New Roman", Times, serif;
+                font-size: 9.5pt;
+                color: #000;
+                vertical-align: bottom;
+                padding-bottom: 6pt;
+            }
+            @top-right {
+                content: "ACADEMIC YEAR {{ safe_header_session }}";
+                font-family: "Times New Roman", Times, serif;
+                font-size: 9.5pt;
+                color: #000;
+                vertical-align: bottom;
+                padding-bottom: 6pt;
+            }
+            @bottom-center {
+                content: counter(page);
+                font-family: "Times New Roman", Times, serif;
+                font-size: 11pt;
+                color: #000;
+                vertical-align: top;
+                padding-top: 6pt;
+            }
+        }
+
+        .front-section { page: front; }
+        .main-section { page: main_body; }
+
+        /* Screen Preview: render distinct framed A4-like page cards with visible page breaks */
+        @media screen {
+            .report-page {
+                background: #fff;
+                width: 21cm;
+                min-height: 27.5cm;
+                margin: 0 auto 22pt;
+                padding: 0.85in 0.75in 0.95in 1.25in;
+                border: 1px solid #222;
+                box-shadow: 0 3px 12px rgba(0, 0, 0, 0.14);
+                position: relative;
+            }
+            .main-section::before {
+                content: "{{ title or 'Project Report' }}   —   ACADEMIC YEAR {{ effective_session }}";
+                display: block;
+                font-size: 9pt;
+                color: #333;
+                border-bottom: 1px solid #ddd;
+                padding-bottom: 4pt;
+                margin-bottom: 14pt;
+                text-align: right;
+            }
+        }
+
+        /* Print / PDF: crisp page breaks and full-page border */
         @media print {
             body {
                 max-width: none;
                 margin: 0;
                 padding: 0;
+                background: #fff;
             }
-
-            .page-break { break-before: page; page-break-before: always; }
-            .avoid-break { break-inside: avoid; page-break-inside: avoid; }
+            .report-page {
+                background: transparent;
+                width: auto;
+                min-height: 0;
+                margin: 0;
+                padding: 0;
+                border: none;
+                box-shadow: none;
+            }
+            .page-break, .chapter-section {
+                break-before: page !important;
+                page-break-before: always !important;
+            }
+            .cover-page {
+                break-after: page !important;
+                page-break-after: always !important;
+            }
+            .avoid-break {
+                break-inside: avoid !important;
+                page-break-inside: avoid !important;
+            }
             .no-print { display: none !important; }
         }
 
-        .page-break { page-break-before: always; }
-        .avoid-break { page-break-inside: avoid; }
+        .page-break { page-break-before: always; break-before: page; }
+        .avoid-break { page-break-inside: avoid; break-inside: avoid; }
 
-        /* Typography and alignment. */
+        /* Typography matching Final Project-1.pdf */
         h1, h2, h3, h4, h5, h6 {
             font-family: "Times New Roman", Times, serif;
             color: #000;
-            text-align: center;
+            margin-top: 0;
         }
 
         .text-center { text-align: center; }
@@ -55,158 +146,160 @@
         .font-bold { font-weight: bold; }
         .font-italic { font-style: italic; }
 
+        /* Blue Academic Headings (#2F5496) used from Acknowledgement onward */
+        .section-heading-blue,
+        .chapter-heading {
+            font-family: "Times New Roman", Times, serif;
+            font-size: 16pt;
+            font-weight: bold;
+            color: #2F5496;
+            text-transform: uppercase;
+            text-align: center;
+            line-height: 1.35;
+            margin: 0 0 18pt;
+        }
+
+        .frontmatter-heading {
+            font-size: 14pt;
+            font-weight: bold;
+            text-align: center;
+            margin: 0 0 4pt;
+        }
+        .frontmatter-title-underlined {
+            font-size: 15pt;
+            font-weight: bold;
+            text-align: center;
+            text-decoration: underline;
+            margin: 16pt 0 18pt;
+        }
+
         .content-block {
             text-align: justify;
             line-height: 1.5;
             margin-bottom: 12pt;
         }
-
-        .content-block p { margin: 0 0 10pt; }
-
-        .chapter-heading {
-            font-family: "Cambria", "Times New Roman", serif;
-            font-size: 16pt;
-            font-weight: bold;
-            text-transform: uppercase;
-            text-align: center;
-            margin: 24pt 0 12pt;
-            page-break-before: always;
+        .content-block p {
+            margin: 0 0 10pt;
+            text-indent: 24pt;
         }
-
-        .section-heading {
-            font-size: 14pt;
+        .content-block h2,
+        .content-block h3 {
+            color: #1F4E79;
+            font-size: 13pt;
             font-weight: bold;
             text-align: left;
-            text-transform: none;
-            margin: 18pt 0 8pt;
+            margin: 14pt 0 6pt;
         }
-
-        .subsection-heading {
+        .content-block h4 {
+            color: #000;
             font-size: 12pt;
             font-weight: bold;
             text-align: left;
-            text-transform: none;
-            margin: 12pt 0 6pt;
+            margin: 10pt 0 4pt;
         }
-
-        .frontmatter-heading {
-            font-size: 16pt;
-            font-weight: bold;
-            text-transform: none;
-            text-align: center;
-            margin: 0 0 18pt;
+        .content-block ul, .content-block ol {
+            margin: 6pt 0 10pt 22pt;
+            padding-left: 12pt;
         }
+        .content-block li { margin-bottom: 4pt; }
 
-        /* Cover and inner title pages. */
+        /* Cover & Inner Cover: compact block layout so each fits strictly on 1 A4 page */
         .cover-page {
-            min-height: 9in;
             text-align: center;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: flex-start;
-            padding-top: 0.15in;
+            padding-top: 8pt;
         }
-
         .cover-report-label {
-            font-size: 16pt;
+            font-size: 13pt;
             font-weight: bold;
             text-transform: uppercase;
-            margin: 8pt 0 18pt;
+            margin: 0 0 14pt;
         }
-
         .cover-title {
-            font-size: 20pt;
+            font-size: 17pt;
             font-weight: bold;
             text-transform: uppercase;
-            margin: 12pt 0 18pt;
+            line-height: 1.3;
+            margin: 0 0 16pt;
         }
-
-        .cover-subtitle { font-size: 14pt; margin: 4pt 0; }
-        .cover-degree { font-size: 18pt; font-weight: bold; margin: 5pt 0; }
-        .cover-branch { font-size: 18pt; font-weight: bold; margin: 4pt 0 12pt; }
-        .cover-student-list { margin: 8pt 0 14pt; font-size: 14pt; font-weight: bold; }
-        .cover-student-list div { margin: 3pt 0; }
-        .cover-guide { font-size: 16pt; font-weight: bold; margin: 5pt 0 16pt; }
+        .cover-submitted {
+            font-size: 11.5pt;
+            text-transform: uppercase;
+            line-height: 1.45;
+            margin: 0 0 12pt;
+        }
+        .cover-degree { font-size: 16pt; font-weight: bold; margin: 2pt 0; }
+        .cover-in { font-size: 14pt; font-weight: bold; margin: 0; }
+        .cover-branch { font-size: 16pt; font-weight: bold; margin: 2pt 0 12pt; }
+        .cover-by { font-size: 11.5pt; font-weight: bold; font-style: italic; margin: 0 0 6pt; }
+        .cover-student-list { margin: 0 0 12pt; font-size: 11.5pt; font-weight: bold; line-height: 1.5; }
 
         .logo-placeholder {
-            width: 154px;
-            height: 138px;
-            margin: 10pt auto 14pt;
+            width: 118px;
+            height: 92px;
+            margin: 10pt auto 10pt;
             border: 1px dashed #777;
             display: flex;
             align-items: center;
             justify-content: center;
             color: #777;
-            font-size: 10pt;
-            font-weight: normal;
+            font-size: 9.5pt;
         }
-
         .cover-logo {
-            width: 150px;
-            max-height: 138px;
+            width: 124px;
+            max-height: 96px;
             object-fit: contain;
-            margin: 10pt auto 14pt;
+            margin: 10pt auto 10pt;
             display: block;
         }
 
-        .institution-name { font-size: 16pt; font-weight: bold; margin: 3pt 0; }
-        .department-name { font-size: 16pt; font-weight: bold; margin: 3pt 0; }
-        .institution-address { font-size: 14pt; margin: 3pt 0; }
-        .affiliation { font-size: 12pt; margin: 4pt 0; }
-        .academic-year { font-size: 16pt; font-weight: bold; margin: 10pt 0; }
-        .copyright-line { font-size: 10pt; margin-top: 14pt; }
+        .cover-guidance-label { font-size: 11.5pt; margin: 4pt 0 2pt; }
+        .cover-guide { font-size: 14pt; font-weight: bold; margin: 0 0 14pt; }
+        .department-name { font-size: 14pt; font-weight: bold; margin: 2pt 0; }
+        .institution-name-cover { font-size: 14pt; font-weight: bold; margin: 2pt 0; }
+        .institution-address { font-size: 13pt; font-weight: bold; margin: 2pt 0; }
+        .affiliation-small { font-size: 10.5pt; margin: 2pt 0; }
+        .academic-year { font-size: 14pt; font-weight: bold; margin: 4pt 0 8pt; }
+        .copyright-line { font-size: 10pt; margin-top: 6pt; }
 
-        /* Tables and lists. */
+        /* Tables */
         table {
             width: 100%;
             border-collapse: collapse;
             margin: 10pt 0 14pt;
             page-break-inside: auto;
         }
-
         th, td {
             border: 1px solid #000;
             padding: 5px 7px;
             vertical-align: middle;
         }
-
         th { font-weight: bold; text-align: center; }
         tr { page-break-inside: avoid; }
 
-        .plain-table, .plain-table th, .plain-table td {
-            border: none;
+        .student-signature-table th, .student-signature-table td {
+            text-align: center;
+            height: 28pt;
         }
+        .list-table th, .list-table td { text-align: center; }
+        .list-table td.col-left { text-align: left; }
 
-        .student-signature-table td {
-            height: 42pt;
-            text-align: left;
-        }
-
-        .approval-table td { height: 30pt; }
-        .toc-table td { border: none; padding: 3pt 0; }
-        .toc-page { text-align: right; white-space: nowrap; }
-
-        .list-table th, .list-table td { text-align: left; }
-        .list-table th:first-child, .list-table td:first-child { text-align: center; width: 12%; }
+        .index-table th { text-align: center; font-weight: bold; }
+        .index-table td:first-child { text-align: center; width: 16%; }
+        .index-table td:last-child { text-align: center; width: 16%; }
+        .index-chapter-row td:first-child { font-weight: bold; }
 
         .signature-grid {
             width: 100%;
-            margin-top: 28pt;
+            margin-top: 26pt;
+            border: none;
         }
-
         .signature-grid td {
             width: 50%;
-            height: 78pt;
-            padding: 8pt 10pt;
+            height: 76pt;
+            padding: 8pt 12pt;
             border: none;
             vertical-align: bottom;
-        }
-
-        .signature-line {
-            border-top: 1px solid #000;
-            padding-top: 5pt;
-            margin-top: 35pt;
+            text-align: left;
         }
 
         .references-list {
@@ -214,331 +307,232 @@
             padding-left: 0;
             margin: 0;
         }
-
         .references-list li {
             margin: 0 0 8pt;
-            text-align: left;
-            padding-left: 28pt;
-            text-indent: -28pt;
+            text-align: justify;
+            padding-left: 26pt;
+            text-indent: -26pt;
         }
 
-        /* Figures: figure title/caption belongs below the figure. */
-        figure {
-            text-align: center;
-            margin: 16pt auto;
-            page-break-inside: avoid;
-        }
-
-        figure img { max-width: 100%; height: auto; }
-
-        figcaption, .figure-caption {
-            font-size: 12pt;
-            font-weight: bold;
-            text-align: center;
-            margin-top: 6pt;
-        }
-
-        /* Tables are captioned above the table. */
-        .table-caption {
-            font-size: 12pt;
-            font-weight: bold;
-            text-align: center;
-            margin: 12pt 0 5pt;
-        }
-
-        .image-placeholder, .attachment-placeholder, .chart-placeholder {
-            min-height: 150px;
+        .chart-placeholder, .attachment-placeholder {
             border: 1px dashed #777;
-            color: #777;
+            color: #555;
             display: flex;
             justify-content: center;
             align-items: center;
             text-align: center;
             padding: 12pt;
-            margin: 12pt auto;
+            margin: 14pt auto;
         }
-
-        .chart-placeholder { min-height: 220px; width: 80%; }
-        .attachment-placeholder { min-height: 300px; }
-
-        .page-number {
-            display: none;
-        }
-
-        @media print {
-            .page-number {
-                display: block;
-                position: fixed;
-                left: 0;
-                right: 0;
-                bottom: -0.85in;
-                text-align: center;
-                font-size: 10pt;
-            }
-            .page-number::after { content: counter(page); }
-        }
+        .chart-placeholder { min-height: 200px; width: 82%; }
+        .attachment-placeholder { min-height: 280px; }
     </style>
 </head>
 <body>
 
-    {# Resolve uniform project variables with legacy RSCOE fallbacks #}
-    {% set effective_degree = degree or 'Bachelor of Technology' %}
-    {% set effective_branch = branch or 'Computer Engineering' %}
-    {% set effective_dep = dep_name or department or effective_branch %}
-    {% set effective_session = session or academic_year or '2025-26' %}
-    {% set effective_guide = professor_name or project_guide_name or '__________________________' %}
-    {% set effective_guide_desig = professor_designation or project_guide_designation or 'Project Guide' %}
-    {% set effective_project_type = project_type or 'Project' %}
+    {# Reused for Outer Cover (Page 1) and Inner Cover (Page 2) per Final Project-1.pdf #}
+    {% macro title_page(show_copyright=true) %}
+        <div class="cover-report-label">A {{ effective_project_type | upper }} REPORT ON</div>
+        <div class="cover-title">{{ (title or '[PROJECT TITLE]') | upper }}</div>
 
-    {# Reused for both title pages. The inner page adds the copyright line. #}
-    {% macro title_page(show_copyright=false) %}
-    <section class="cover-page">
-        <div class="cover-report-label">A {{ effective_project_type }} Report on</div>
-        <div class="cover-title">{{ title }}</div>
+        <div class="cover-submitted">
+            SUBMITTED TO<br>
+            JSPM’S RAJARSHI SHAHU COLLEGE OF ENGINEERING<br>
+            (AN INSTITUTE AFFILIATED TO THE SAVITRIBAI PHULE<br>
+            PUNE UNIVERSITY, PUNE)<br>
+            IN THE PARTIAL FULFILLMENT OF THE REQUIREMENTS<br>
+            FOR THE AWARD OF
+        </div>
 
-        <div class="cover-subtitle">Submitted to</div>
-        <div class="institution-name">JSPM’s Rajarshi Shahu College of Engineering</div>
-        <div class="affiliation">(An Institute Affiliated to the Savitribai Phule Pune University, Pune)</div>
-
-        <div class="cover-subtitle" style="margin-top: 14pt;">In the partial fulfillment of the requirements</div>
-        <div class="cover-subtitle">For the award of</div>
         <div class="cover-degree">{{ effective_degree }}</div>
-        <div class="cover-subtitle">in</div>
+        <div class="cover-in">in</div>
         <div class="cover-branch">{{ effective_branch }}</div>
 
-        <div class="cover-subtitle">by</div>
+        <div class="cover-by">By</div>
         <div class="cover-student-list">
             {% for student in students %}
                 {% set prn_val = student.reg_no or student.prn %}
-                <div>{{ student.name }}{% if prn_val %} ({{ prn_val }}){% endif %}</div>
+                <div>{{ student.name | upper }}{% if prn_val %} ({{ prn_val }}){% endif %}</div>
             {% endfor %}
         </div>
 
-        <div class="cover-subtitle">Under the guidance of</div>
-        <div class="cover-guide">{{ effective_guide }}</div>
-
-        <!-- College logo image or placeholder fallback -->
         {% if logo_url %}
             <img src="{{ logo_url }}" alt="RSCOE College Logo" class="cover-logo">
         {% else %}
             <div class="logo-placeholder">COLLEGE LOGO</div>
         {% endif %}
 
+        <div class="cover-guidance-label">under the guidance of</div>
+        <div class="cover-guide">{{ effective_guide }}</div>
+
         <div class="department-name">Department of {{ effective_dep }}</div>
-        <div class="institution-name">JSPM’s Rajarshi Shahu College of Engineering</div>
+        <div class="institution-name-cover">JSPM’s Rajarshi Shahu College of Engineering</div>
         <div class="institution-address">Tathawade, Pune 411033 (India)</div>
-        <div class="affiliation">(An Autonomous Institute Affiliated to Savitribai Phule Pune University, Pune)</div>
-        <div class="academic-year">{{ effective_session }}</div>
+        <div class="affiliation-small">(An Autonomous Institute Affiliated to Savitribai Phule Pune University, Pune)</div>
+        <div class="academic-year">Year {{ effective_session }}</div>
 
         {% if show_copyright %}
             <div class="copyright-line">© JSPM’s Rajarshi Shahu College of Engineering {{ copyright_year or effective_session }}</div>
         {% endif %}
-    </section>
     {% endmacro %}
 
-    <!-- PART A: COVER PAGE (WITHOUT COPYRIGHT) -->
-    {{ title_page(false) }}
+    <!-- PAGE 1: OUTER COVER -->
+    <section class="report-page front-section cover-page">
+        {{ title_page(true) }}
+    </section>
 
-    <!-- PART A: INNER FIRST PAGE (WITH COPYRIGHT) -->
-    <div class="page-break"></div>
-    {{ title_page(true) }}
+    <!-- PAGE 2: INNER COVER -->
+    <section class="report-page front-section cover-page page-break">
+        {{ title_page(true) }}
+    </section>
 
-    <!-- DECLARATION -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">JSPM’s Rajarshi Shahu College of Engineering, Pune</h2>
-        <h3 class="frontmatter-heading">Department of {{ effective_dep }}</h3>
-        <h2 class="frontmatter-heading">Declaration</h2>
+    <!-- PAGE 3: DECLARATION -->
+    <section class="report-page front-section page-break">
+        <div class="frontmatter-heading">JSPM’s Rajarshi Shahu College of Engineering, Pune</div>
+        <div class="frontmatter-heading">Department of {{ effective_dep }}</div>
+        <div class="frontmatter-title-underlined">Declaration</div>
 
         <div class="content-block">
             <p>
-                I/We, <span class="font-bold">{% for student in students %}{{ student.name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>,
-                hereby declare that this project work titled “<span class="font-bold">{{ title }}</span>” is carried out by me/us
-                in the Department of {{ effective_dep }} of JSPM’s Rajarshi Shahu College of Engineering, Pune.
-                The work is original and has not been submitted earlier, whole or in part, for the award of any degree/diploma
-                at this or any other Institution/University.
+                We, the students of B.Tech final year ({{ effective_branch }}), hereby declare that this project work titled
+                “<span class="font-bold">{{ (title or '[PROJECT TITLE]') | upper }}</span>” is carried out by us in the Department of {{ effective_dep }}
+                of JSPM’s Rajarshi Shahu College of Engineering, Pune. The work is original and has not been submitted earlier,
+                whole or in part, for the award of any degree/diploma at this or any other Institution/University.
             </p>
         </div>
 
-        <p>Date: {{ declaration_date or '____________________' }}</p>
-
-        <table class="student-signature-table">
+        <table class="student-signature-table" style="margin-top: 20pt;">
             <thead>
                 <tr>
-                    <th>Sr. No.</th>
-                    <th>PRN</th>
-                    <th>Name</th>
-                    <th>Signature</th>
+                    <th style="width: 12%;">Sr. No</th>
+                    <th style="width: 24%;">PRN</th>
+                    <th style="width: 40%;">Names</th>
+                    <th style="width: 24%;">Signature</th>
                 </tr>
             </thead>
             <tbody>
                 {% for student in students %}
                 <tr>
-                    <td>{{ loop.index }}</td>
+                    <td>{{ '%02d' % loop.index }}</td>
                     <td>{{ student.reg_no or student.prn }}</td>
-                    <td>{{ student.name }}</td>
+                    <td>{{ student.name | upper }}</td>
                     <td></td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
+
+        <p style="margin-top: 18pt;">Date: {{ declaration_date or '____________________' }}</p>
     </section>
 
-    <!-- CERTIFICATE -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">JSPM’s Rajarshi Shahu College of Engineering, Pune</h2>
-        <h3 class="frontmatter-heading">Department of {{ effective_dep }}</h3>
-        <h2 class="frontmatter-heading">Certificate</h2>
+    <!-- PAGE 4: CERTIFICATE -->
+    <section class="report-page front-section page-break">
+        <div class="frontmatter-heading">JSPM’s Rajarshi Shahu College of Engineering, Pune</div>
+        <div class="frontmatter-heading">Department of {{ effective_dep }}</div>
+        <div class="frontmatter-title-underlined">Certificate</div>
 
         <div class="content-block">
             <p>
-                This is to certify that the project titled “<span class="font-bold">{{ title }}</span>”, submitted by
-                <span class="font-bold">{% for student in students %}{{ student.name }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+                This is to certify that the project titled “<span class="font-bold">{{ (title or '[PROJECT TITLE]') | upper }}</span>”, submitted by
+                <span class="font-bold">{% for student in students %}{{ student.name | upper }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
                 in partial fulfillment of the requirements for the award of the degree of
-                {{ effective_degree }} in {{ effective_branch }} at
-                JSPM’s Rajarshi Shahu College of Engineering, Pune, is comprehensive, complete, and fit for final evaluation.
+                {{ effective_degree }} in {{ effective_branch }},
+                JSPM’s Rajarshi Shahu College of Engineering, Pune. The work is comprehensive, complete, and fit for final evaluation.
             </p>
         </div>
 
         <table class="signature-grid">
             <tr>
                 <td>
-                    <div class="signature-line">
-                        <strong>{{ effective_guide }}</strong><br>
-                        {{ effective_guide_desig }}<br>
-                        Department of {{ effective_dep }}, RSCOE, Pune
-                    </div>
+                    <strong>{{ effective_guide }}</strong><br>
+                    {{ effective_guide_desig }}, Dept. of {{ effective_dep }}, RSCOE, Pune
                 </td>
                 <td>
-                    <div class="signature-line">
-                        <strong>{{ department_head_name or '__________________________' }}</strong><br>
-                        {{ department_head_designation or ('Head, Department of ' ~ effective_dep) }}
-                    </div>
+                    <strong>{{ department_head_name or '__________________________' }}</strong><br>
+                    {{ department_head_designation or ('Head, Department of ' ~ effective_dep) }}
                 </td>
             </tr>
             <tr>
                 <td>
-                    <div class="signature-line">
-                        <strong>{{ project_coordinator_name or '__________________________' }}</strong><br>
-                        Project Coordinator
-                    </div>
+                    <strong>{{ project_coordinator_name or '__________________________' }}</strong><br>
+                    Project Coordinator
                 </td>
                 <td>
-                    <div class="signature-line">
-                        <strong>{{ director_name or '__________________________' }}</strong><br>
-                        Director, RSCOE
-                    </div>
+                    <strong>{{ director_name or '__________________________' }}</strong><br>
+                    Director, RSCOE
                 </td>
             </tr>
         </table>
 
-        <p>Place: Tathawade, Pune</p>
+        <p style="margin-top: 24pt;">Place: Tathawade, Pune</p>
         <p>Date: {{ certificate_date or '____________________' }}</p>
     </section>
 
-    <!-- EXAMINER'S APPROVAL -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">Examiner’s Approval</h2>
-        <p class="text-center font-bold">{{ title }}</p>
-        <p class="text-center">{{ effective_degree }}</p>
-        <p class="text-center">Academic Year {{ effective_session }}</p>
+    <!-- PAGE 5: EXAMINER'S APPROVAL -->
+    <section class="report-page front-section page-break">
+        <div style="font-size: 15pt; font-weight: bold; text-align: center; text-transform: uppercase; margin: 12pt 0 26pt;">
+            {{ (title or '[PROJECT TITLE]') | upper }}
+        </div>
+        <div style="font-size: 13pt; font-weight: bold; text-align: center; margin-bottom: 24pt;">Examiner’s Approval</div>
+        <div style="font-size: 12pt; font-weight: bold; text-align: center; margin-bottom: 10pt;">{{ effective_degree }}</div>
+        <div style="font-size: 12pt; font-weight: bold; text-align: center; margin-bottom: 36pt;">Academic Year {{ effective_session }}</div>
 
-        <div style="margin-top: 35pt;">
-            <p>Examiner’s:</p>
-            <p>1. External Examiner: __________________________________________</p>
-            <p>2. Internal Examiner: ___________________________________________</p>
+        <div style="margin-top: 24pt; line-height: 2;">
+            <div>Examiner’s:</div>
+            <div style="padding-left: 24pt;">1. External Examiner: .........................................................</div>
+            <div style="padding-left: 24pt;">2. Internal Examiner: ..........................................................</div>
         </div>
 
-        <div style="margin-top: 45pt;">
-            <p>Date: __________________________</p>
-            <p>Place: _________________________</p>
+        <div style="margin-top: 38pt; line-height: 1.9;">
+            <div>DATE: {{ certificate_date or '____________________' }}</div>
+            <div>PLACE: TATHAWADE, PUNE</div>
+        </div>
+
+        <div style="margin-top: 38pt; font-weight: bold; line-height: 1.7;">
+            {% for student in students %}
+                {% set prn_val = student.reg_no or student.prn %}
+                <div>{{ student.name | upper }}{% if prn_val %} ({{ prn_val }}){% endif %}</div>
+            {% endfor %}
         </div>
     </section>
 
-    <!-- ACKNOWLEDGEMENT: OPTIONAL IN THE SUPPLIED FORMAT -->
+    <!-- PAGE 6: ACKNOWLEDGEMENT -->
     {% if acknowledgement_content %}
-    <section class="page-break">
-        <h2 class="frontmatter-heading">Acknowledgement</h2>
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">ACKNOWLEDGEMENT</h2>
         <div class="content-block">{{ acknowledgement_content | safe }}</div>
-        <div style="margin-top: 35pt;">
+        <div style="margin-top: 28pt; font-weight: bold; line-height: 1.7;">
             {% for student in students %}
                 {% set prn_val = student.reg_no or student.prn %}
-                <p class="font-bold">{{ student.name }}{% if prn_val %} ({{ prn_val }}){% endif %}</p>
+                <div>{{ student.name | upper }}{% if prn_val %} ({{ prn_val }}){% endif %}</div>
             {% endfor %}
         </div>
     </section>
     {% endif %}
 
-    <!-- PART B: PRELIMINARY PAGES (ROMAN PAGE NUMBERS) -->
-    <section class="page-break" id="abstract">
-        <h2 class="frontmatter-heading">{{ abstract_title or 'Abstract' }}</h2>
+    <!-- PAGE 7: ABSTRACT -->
+    <section class="report-page main-section page-break" id="abstract">
+        <h2 class="section-heading-blue">{{ (abstract_title or 'ABSTRACT') | upper }}</h2>
         <div class="content-block">{{ abstract_content | safe }}</div>
         {% if keywords %}
-            <p class="text-justify"><strong><em>Keywords:</em></strong> {{ keywords }}</p>
+            <p class="text-justify" style="margin-top: 10pt;"><strong><em>Keywords:</em></strong> {{ keywords }}</p>
         {% endif %}
     </section>
 
     <!-- LIST OF FIGURES -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">List of Figures</h2>
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">LIST OF FIGURES</h2>
         <table class="list-table">
             <thead>
-                <tr><th>Sr. No.</th><th>Figure No.</th><th>Description</th><th>Page No.</th></tr>
+                <tr><th style="width: 18%;">FIGURES</th><th style="width: 64%;">TITLE</th><th style="width: 18%;">PAGES</th></tr>
             </thead>
             <tbody>
                 {% if figures %}
                     {% for figure in figures %}
                     <tr>
-                        <td>{{ loop.index }}</td>
-                        <td>{{ figure.number }}</td>
+                        <td>{{ figure.number or loop.index }}</td>
                         <td>{{ figure.title }}</td>
                         <td>{{ figure.page }}</td>
-                    </tr>
-                    {% endfor %}
-                {% else %}
-                    <tr><td>1</td><td></td><td></td><td></td></tr>
-                    <tr><td>2</td><td></td><td></td><td></td></tr>
-                {% endif %}
-            </tbody>
-        </table>
-    </section>
-
-    <!-- LIST OF TABLES -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">List of Tables</h2>
-        <table class="list-table">
-            <thead>
-                <tr><th>Sr. No.</th><th>Table No.</th><th>Description</th><th>Page No.</th></tr>
-            </thead>
-            <tbody>
-                {% if tables %}
-                    {% for table_item in tables %}
-                    <tr>
-                        <td>{{ loop.index }}</td>
-                        <td>{{ table_item.number }}</td>
-                        <td>{{ table_item.title }}</td>
-                        <td>{{ table_item.page }}</td>
-                    </tr>
-                    {% endfor %}
-                {% else %}
-                    <tr><td>1</td><td></td><td></td><td></td></tr>
-                    <tr><td>2</td><td></td><td></td><td></td></tr>
-                {% endif %}
-            </tbody>
-        </table>
-    </section>
-
-    <!-- NOMENCLATURE -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">Nomenclature</h2>
-        <table class="list-table">
-            <thead><tr><th>Sr. No.</th><th>Symbol / Abbreviation</th><th>Description</th></tr></thead>
-            <tbody>
-                {% if nomenclature %}
-                    {% for item in nomenclature %}
-                    <tr>
-                        <td>{{ loop.index }}</td>
-                        <td>{{ item.symbol }}</td>
-                        <td>{{ item.description }}</td>
                     </tr>
                     {% endfor %}
                 {% else %}
@@ -549,13 +543,56 @@
         </table>
     </section>
 
+    <!-- LIST OF TABLES -->
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">LIST OF TABLES</h2>
+        <table class="list-table">
+            <thead>
+                <tr><th style="width: 18%;">TABLE</th><th style="width: 64%;">TITLE</th><th style="width: 18%;">PAGES</th></tr>
+            </thead>
+            <tbody>
+                {% if tables %}
+                    {% for table_item in tables %}
+                    <tr>
+                        <td>{{ table_item.number or loop.index }}</td>
+                        <td>{{ table_item.title }}</td>
+                        <td>{{ table_item.page }}</td>
+                    </tr>
+                    {% endfor %}
+                {% else %}
+                    <tr><td>1</td><td></td><td></td></tr>
+                    <tr><td>2</td><td></td><td></td></tr>
+                {% endif %}
+            </tbody>
+        </table>
+    </section>
+
+    <!-- NOMENCLATURE -->
+    {% if nomenclature %}
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">NOMENCLATURE</h2>
+        <table class="list-table">
+            <thead><tr><th style="width: 14%;">Sr. No.</th><th style="width: 28%;">Symbol / Abbreviation</th><th>Description</th></tr></thead>
+            <tbody>
+                {% for item in nomenclature %}
+                <tr>
+                    <td>{{ loop.index }}</td>
+                    <td>{{ item.symbol }}</td>
+                    <td class="col-left">{{ item.description }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endif %}
+
     <!-- LIST OF PUBLICATIONS -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">List of Publications</h2>
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">LIST OF PUBLICATIONS</h2>
         {% if publications %}
-        <ol>
+        <ol style="padding-left: 18pt; line-height: 1.6;">
             {% for publication in publications %}
-                <li>{{ publication | safe }}</li>
+                <li style="margin-bottom: 8pt;">{{ publication | safe }}</li>
             {% endfor %}
         </ol>
         {% else %}
@@ -563,40 +600,59 @@
         {% endif %}
     </section>
 
-    <!-- PART C: INDEX -->
-    <section class="page-break">
-        <h2 class="frontmatter-heading">Index</h2>
+    <!-- INDEX (Matches Page 11 of Final Project-1.pdf) -->
+    <section class="report-page main-section page-break">
+        <h2 class="section-heading-blue">INDEX</h2>
         {% if index_content %}
             <div class="content-block">{{ index_content | safe }}</div>
         {% elif index_entries %}
-            <table class="toc-table">
+            <table class="index-table">
+                <thead><tr><th>Sr.No.</th><th>Description</th><th>Page no.</th></tr></thead>
                 <tbody>
                     {% for entry in index_entries %}
                     <tr>
+                        <td>{{ entry.sr_no or '' }}</td>
                         <td>{{ entry.title }}</td>
-                        <td class="toc-page">{{ entry.page }}</td>
+                        <td>{{ entry.page }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
         {% else %}
-            <table class="toc-table">
+            <table class="index-table">
+                <thead>
+                    <tr>
+                        <th>Sr.No.</th>
+                        <th>Description</th>
+                        <th>Page no.</th>
+                    </tr>
+                </thead>
                 <tbody>
-                    <tr><td>{{ abstract_title or 'Abstract' }}</td><td class="toc-page">i</td></tr>
+                    <tr><td></td><td>Cover page</td><td></td></tr>
+                    <tr><td></td><td>Declaration</td><td></td></tr>
+                    <tr><td></td><td>Certificate</td><td></td></tr>
+                    <tr><td></td><td>{{ abstract_title or 'Abstract' }}</td><td class="font-bold">I</td></tr>
+                    <tr><td></td><td>List of Tables</td><td class="font-bold">II</td></tr>
+                    <tr><td></td><td>List of Figures</td><td class="font-bold">III</td></tr>
+                    <tr><td></td><td>List of Publication</td><td class="font-bold">IV</td></tr>
                     {% if chapters %}
                         {% for chapter in chapters %}
-                        <tr><td>{{ chapter.number }} {{ chapter.title }}</td><td class="toc-page">{{ loop.index }}</td></tr>
+                        <tr class="index-chapter-row"><td>Chapter-{{ loop.index }}</td><td class="font-bold">{{ chapter.title }}</td><td></td></tr>
                         {% endfor %}
                     {% else %}
                         {% for ch_title in [chapter_1_title, chapter_2_title, chapter_3_title, chapter_4_title, chapter_5_title, chapter_6_title] %}
                             {% if ch_title %}
-                            <tr><td>{{ ch_title }}</td><td class="toc-page">{{ loop.index }}</td></tr>
+                            <tr class="index-chapter-row">
+                                <td>Chapter-{{ loop.index }}</td>
+                                <td>{{ ch_title.split(':', 1)[1] | trim if ':' in ch_title else ch_title }}</td>
+                                <td></td>
+                            </tr>
                             {% endif %}
                         {% endfor %}
                     {% endif %}
-                    <tr><td>References</td><td class="toc-page">—</td></tr>
-                    <tr><td>Plagiarism Report</td><td class="toc-page">—</td></tr>
-                    <tr><td>Contribution Report</td><td class="toc-page">—</td></tr>
+                    <tr><td></td><td>References</td><td></td></tr>
+                    <tr><td></td><td>Plagiarism Report</td><td></td></tr>
+                    <tr><td></td><td>Group Contribution Report</td><td></td></tr>
                 </tbody>
             </table>
         {% endif %}
@@ -605,8 +661,8 @@
     <!-- CHAPTERS -->
     {% if chapters %}
         {% for chapter in chapters %}
-        <section class="chapter-section">
-            <h1 class="chapter-heading">{{ chapter.number }} {{ chapter.title }}</h1>
+        <section class="report-page main-section chapter-section">
+            <h1 class="chapter-heading">{{ chapter.number }}<br>{{ chapter.title }}</h1>
             <div class="content-block">{{ chapter.content | safe }}</div>
         </section>
         {% endfor %}
@@ -620,8 +676,13 @@
             (chapter_6_title, chapter_6_content)
         ] %}
             {% if ch_title %}
-            <section class="chapter-section" id="chapter{{ loop.index }}">
-                <h1 class="chapter-heading">{{ ch_title }}</h1>
+            <section class="report-page main-section chapter-section" id="chapter{{ loop.index }}">
+                {% if ':' in ch_title %}
+                    {% set ch_parts = ch_title.split(':', 1) %}
+                    <h1 class="chapter-heading">{{ ch_parts[0] | replace(' ', ' – ') if 'CHAPTER' in ch_parts[0].upper() else ch_parts[0] }}<br>{{ ch_parts[1] | trim }}</h1>
+                {% else %}
+                    <h1 class="chapter-heading">{{ ch_title }}</h1>
+                {% endif %}
                 <div class="content-block">{{ ch_content | safe }}</div>
             </section>
             {% endif %}
@@ -630,44 +691,57 @@
 
     <!-- ANNEXURE -->
     {% for annexure in annexures %}
-    <section class="page-break">
-        <h1 class="chapter-heading" style="page-break-before: auto;">{{ annexure.title }}</h1>
+    <section class="report-page main-section page-break">
+        <h1 class="chapter-heading">{{ annexure.title }}</h1>
         <div class="content-block">{{ annexure.content | safe }}</div>
     </section>
     {% endfor %}
 
-    <!-- REFERENCES: keep the supplied order; references are cited in square brackets. -->
-    <section class="page-break" id="references">
-        <h1 class="chapter-heading" style="page-break-before: auto;">References</h1>
+    <!-- REFERENCES -->
+    <section class="report-page main-section page-break" id="references">
+        <h1 class="chapter-heading">REFERENCES</h1>
         <ul class="references-list">
             {% for reference in references %}
-                <li>[{{ loop.index }}] {{ reference | safe }}</li>
+                <li><span class="font-bold">[{{ loop.index }}]</span> {{ reference | safe }}</li>
             {% endfor %}
         </ul>
     </section>
 
-    <!-- BLACK BOOK APPENDIX: PLAGIARISM REPORT -->
-    {% if plagiarism_report_content %}
-    <section class="page-break">
-        <h1 class="chapter-heading" style="page-break-before: auto;">Plagiarism Report</h1>
-        {{ plagiarism_report_content | safe }}
+    <!-- PLAGIARISM REPORT -->
+    <section class="report-page main-section page-break">
+        <h1 class="chapter-heading">PLAGIARISM REPORT</h1>
+        {% if plagiarism_report_content %}
+            {{ plagiarism_report_content | safe }}
+        {% else %}
+            <div class="attachment-placeholder">Insert the plagiarism report here.</div>
+        {% endif %}
     </section>
-    {% else %}
-    <section class="page-break">
-        <h1 class="chapter-heading" style="page-break-before: auto;">Plagiarism Report</h1>
-        <div class="attachment-placeholder">Insert the plagiarism report here.</div>
-    </section>
-    {% endif %}
 
-    <!-- BLACK BOOK APPENDIX: CONTRIBUTION REPORT -->
-    <section class="page-break">
-        <h1 class="chapter-heading" style="page-break-before: auto;">Contribution Report</h1>
-        <p class="text-justify">Contribution of each group member to the project:</p>
+    <!-- GROUP CONTRIBUTION REPORT -->
+    <section class="report-page main-section page-break">
+        <h1 class="chapter-heading">GROUP CONTRIBUTION REPORT</h1>
+        <p class="text-justify">
+            The successful completion of this project was made possible through the dedicated efforts,
+            teamwork, and coordination of all group members. The individual contributions of each member are presented below:
+        </p>
+
+        {% if contributions %}
+            {% for contribution in contributions %}
+                <p style="margin: 8pt 0 4pt;"><strong>{{ contribution.student_name }} ({{ contribution.percentage }})-</strong></p>
+            {% endfor %}
+        {% elif students %}
+            {% set eq_pct = (100 / (students | length)) | round(1) %}
+            {% for student in students %}
+                <p style="margin: 8pt 0 4pt;"><strong>{{ student.name }} ({{ eq_pct }}%)-</strong></p>
+            {% endfor %}
+        {% endif %}
+
         {% if contribution_chart %}
             <div class="chart-placeholder">{{ contribution_chart | safe }}</div>
         {% else %}
-            <div class="chart-placeholder">Insert contribution pie chart here.</div>
+            <div class="chart-placeholder">Contribution of Group Members (Pie Chart Placeholder)</div>
         {% endif %}
+
         {% if contributions %}
         <table class="list-table">
             <thead><tr><th>Sr. No.</th><th>Student Name</th><th>Contribution (%)</th></tr></thead>
@@ -675,7 +749,7 @@
                 {% for contribution in contributions %}
                 <tr>
                     <td>{{ loop.index }}</td>
-                    <td>{{ contribution.student_name }}</td>
+                    <td class="col-left">{{ contribution.student_name }}</td>
                     <td>{{ contribution.percentage }}</td>
                 </tr>
                 {% endfor %}
@@ -688,7 +762,7 @@
                 {% for student in students %}
                 <tr>
                     <td>{{ loop.index }}</td>
-                    <td>{{ student.name }}</td>
+                    <td class="col-left">{{ student.name }}</td>
                     <td>{{ (100 / (students | length)) | round(1) }}%</td>
                 </tr>
                 {% endfor %}
@@ -697,6 +771,5 @@
         {% endif %}
     </section>
 
-    <div class="page-number" aria-hidden="true"></div>
 </body>
 </html>
