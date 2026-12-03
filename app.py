@@ -350,11 +350,11 @@ REPORT_GENERATORS = {
 
 
 def _resolve_rscoe_logo_url(data):
-    """Return custom logo_url if provided, else auto-detect static/images/rscoe_logo.* if present."""
+    """Return custom PNG/JPEG logo_url if provided, else auto-detect static/images/rscoe_logo.{png,jpg,jpeg}."""
     if data.get("logo_url"):
         return data["logo_url"]
     images_dir = os.path.join(app.static_folder, "images")
-    for ext in ("png", "jpg", "jpeg", "webp", "svg"):
+    for ext in ("png", "jpg", "jpeg"):
         candidate = f"rscoe_logo.{ext}"
         if os.path.exists(os.path.join(images_dir, candidate)):
             return f"/static/images/{candidate}"
@@ -427,136 +427,187 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from lxml import html
 
+BLOCK_HTML_TAGS = {"p", "div", "ul", "ol", "table", "h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+def _append_inline_nodes(element, paragraph, bold=False, italic=False, underline=False):
+    """Recursively append inline HTML nodes into a python-docx paragraph without duplicating text."""
+    for child in element.xpath("node()"):
+        if isinstance(child, str):
+            text = re.sub(r"\s+", " ", str(child))
+            if not paragraph.runs or paragraph.runs[-1].text.endswith((" ", "\n")):
+                text = text.lstrip()
+            if text:
+                run = paragraph.add_run(text)
+                run.bold = bold
+                run.italic = italic
+                run.underline = underline
+                run.font.name = "Times New Roman"
+            continue
+
+        if isinstance(child, html.HtmlElement):
+            tag = child.tag.lower()
+            if tag == "br":
+                paragraph.add_run().add_break()
+            elif tag in ("b", "strong"):
+                _append_inline_nodes(child, paragraph, bold=True, italic=italic, underline=underline)
+            elif tag in ("i", "em"):
+                _append_inline_nodes(child, paragraph, bold=bold, italic=True, underline=underline)
+            elif tag == "u":
+                _append_inline_nodes(child, paragraph, bold=bold, italic=italic, underline=True)
+            else:
+                _append_inline_nodes(child, paragraph, bold=bold, italic=italic, underline=underline)
+
+
+def _append_inline_html(paragraph, html_fragment):
+    """Parse an inline HTML snippet safely into an existing paragraph."""
+    if not html_fragment:
+        return
+    try:
+        tree = html.fromstring(f"<span>{html_fragment}</span>")
+        _append_inline_nodes(tree, paragraph)
+    except Exception:
+        paragraph.add_run(str(html_fragment))
+
+
 def add_html_to_docx(html_content, doc_or_cell):
-    """Parses HTML and adds corresponding elements to a python-docx document or table cell."""
+    """Parse HTML and add clean formatted elements to a python-docx document or table cell."""
     if not html_content:
         return
-    
+
     try:
-        # Wrap in a div to ensure a single root for lxml
         tree = html.fromstring(f"<div>{html_content}</div>")
     except Exception:
-        doc_or_cell.add_paragraph(html_content)
+        doc_or_cell.add_paragraph(str(html_content))
         return
 
-    def process_element(element, parent_docx):
-        # Handle child nodes
-        for child in element.xpath('node()'):
-            if isinstance(child, html.HtmlElement):
-                tag = child.tag.lower()
-                
-                if tag == 'p':
-                    p = parent_docx.add_paragraph()
-                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-                    process_element(child, p)
-                
-                elif tag == 'br':
-                    # If parent is a paragraph, add a break
-                    if hasattr(parent_docx, 'add_run'):
-                        parent_docx.add_run().add_break()
-                    else:
-                        parent_docx.add_paragraph()
-                
-                elif tag in ['b', 'strong']:
-                    if hasattr(parent_docx, 'add_run'):
-                        run = parent_docx.add_run()
-                        run.bold = True
-                        # We need to process children of <b> to handle nested tags like <b><i>text</i></b>
-                        # But for simplicity, if it's just text:
-                        run.text = child.text if child.text else ""
-                        process_element(child, parent_docx)
-                    else:
-                        p = parent_docx.add_paragraph()
-                        run = p.add_run()
-                        run.bold = True
-                        run.text = child.text if child.text else ""
-                        process_element(child, p)
+    def has_block_children(el):
+        return any(
+            isinstance(c, html.HtmlElement) and c.tag.lower() in BLOCK_HTML_TAGS
+            for c in el
+        )
 
-                elif tag in ['i', 'em']:
-                    if hasattr(parent_docx, 'add_run'):
-                        run = parent_docx.add_run()
-                        run.italic = True
-                        run.text = child.text if child.text else ""
-                        process_element(child, parent_docx)
-                    else:
-                        p = parent_docx.add_paragraph()
-                        run = p.add_run()
-                        run.italic = True
-                        run.text = child.text if child.text else ""
-                        process_element(child, p)
-
-                elif tag == 'ul':
-                    for li in child.xpath('./li'):
-                        p = parent_docx.add_paragraph(style='List Bullet')
-                        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-                        process_element(li, p)
-                
-                elif tag == 'ol':
-                    for li in child.xpath('./li'):
-                        p = parent_docx.add_paragraph(style='List Number')
-                        p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-                        process_element(li, p)
-
-                elif tag == 'table':
-                    rows = child.xpath('.//tr')
-                    if rows:
-                        # Find max columns
-                        max_cols = 0
-                        for row in rows:
-                            max_cols = max(max_cols, len(row.xpath('./td | ./th')))
-                        
-                        if max_cols > 0:
-                            table = parent_docx.add_table(rows=len(rows), cols=max_cols)
-                            table.style = 'Table Grid'
-                            for r_idx, row in enumerate(rows):
-                                for c_idx, cell in enumerate(row.xpath('./td | ./th')):
-                                    if c_idx < max_cols:
-                                        process_element(cell, table.cell(r_idx, c_idx))
-
-                elif tag in ['td', 'th', 'li']:
-                    # These are containers, just process their children
-                    process_element(child, parent_docx)
-                
-                else:
-                    # Unknown tag, just process children
-                    process_element(child, parent_docx)
-                    
-            elif isinstance(child, str):
-                # This is text content
-                text = str(child).strip()
+    def process_blocks(element, parent_docx):
+        for child in element.xpath("node()"):
+            if isinstance(child, str):
+                text = re.sub(r"\s+", " ", str(child)).strip()
                 if text:
-                    if hasattr(parent_docx, 'add_run'):
-                        # If the current parent is a paragraph, add text to it
+                    if hasattr(parent_docx, "add_run"):
                         parent_docx.add_run(text)
-                    elif hasattr(parent_docx, 'add_paragraph'):
-                        # If the current parent is a Document or Cell, create a paragraph
+                    elif hasattr(parent_docx, "add_paragraph"):
                         p = parent_docx.add_paragraph(text)
                         p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                continue
 
-    process_element(tree, doc_or_cell)
+            if not isinstance(child, html.HtmlElement):
+                continue
+
+            tag = child.tag.lower()
+            if tag in ("p", "div"):
+                if has_block_children(child):
+                    process_blocks(child, parent_docx)
+                else:
+                    p = parent_docx.add_paragraph()
+                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                    _append_inline_nodes(child, p)
+                    if not p.text.strip():
+                        p._element.getparent().remove(p._element)
+
+            elif tag in ("h1", "h2", "h3"):
+                p = parent_docx.add_paragraph()
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                p.paragraph_format.space_before = Pt(8)
+                p.paragraph_format.space_after = Pt(4)
+                _append_inline_nodes(child, p, bold=True)
+                for r in p.runs:
+                    r.font.size = Pt(13)
+                    r.font.color.rgb = RGBColor(31, 78, 121)
+
+            elif tag in ("h4", "h5", "h6"):
+                p = parent_docx.add_paragraph()
+                p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+                p.paragraph_format.space_before = Pt(6)
+                p.paragraph_format.space_after = Pt(3)
+                _append_inline_nodes(child, p, bold=True)
+
+            elif tag == "br":
+                if hasattr(parent_docx, "add_run"):
+                    parent_docx.add_run().add_break()
+                else:
+                    parent_docx.add_paragraph()
+
+            elif tag == "ul":
+                for li in child.xpath("./li"):
+                    p = parent_docx.add_paragraph(style="List Bullet")
+                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                    _append_inline_nodes(li, p)
+
+            elif tag == "ol":
+                for li in child.xpath("./li"):
+                    p = parent_docx.add_paragraph(style="List Number")
+                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                    _append_inline_nodes(li, p)
+
+            elif tag == "table":
+                rows = child.xpath(".//tr")
+                if rows:
+                    max_cols = max((len(row.xpath("./td | ./th")) for row in rows), default=0)
+                    if max_cols > 0:
+                        table = parent_docx.add_table(rows=len(rows), cols=max_cols)
+                        table.style = "Table Grid"
+                        for r_idx, row in enumerate(rows):
+                            for c_idx, cell in enumerate(row.xpath("./td | ./th")):
+                                if c_idx < max_cols:
+                                    cell_obj = table.cell(r_idx, c_idx)
+                                    if has_block_children(cell):
+                                        process_blocks(cell, cell_obj)
+                                    else:
+                                        cp = cell_obj.paragraphs[0]
+                                        _append_inline_nodes(cell, cp, bold=(cell.tag.lower() == "th"))
+
+            elif tag in ("b", "strong", "i", "em", "u", "span", "a", "code"):
+                if hasattr(parent_docx, "add_run"):
+                    _append_inline_nodes(child, parent_docx, bold=(tag in ("b", "strong")), italic=(tag in ("i", "em")), underline=(tag == "u"))
+                else:
+                    p = parent_docx.add_paragraph()
+                    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+                    _append_inline_nodes(child, p, bold=(tag in ("b", "strong")), italic=(tag in ("i", "em")), underline=(tag == "u"))
+            else:
+                process_blocks(child, parent_docx)
+
+    process_blocks(tree, doc_or_cell)
+
 
 RSCOE_BLUE = RGBColor(47, 84, 150)  # #2F5496 matching Final Project-1.pdf
 
+_SECT_PR_AFTER_PGBORDERS = (
+    "w:lnNumType", "w:pgNumType", "w:cols", "w:formProt", "w:vAlign",
+    "w:noEndnote", "w:titlePg", "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid",
+)
+
 
 def _set_page_border(section):
-    """Apply a crisp 0.75pt solid black page border around an A4 section."""
+    """Apply a single 0.75pt black page border in strict ECMA-376 CT_SectPr order."""
     sectPr = section._sectPr
-    pgBorders = OxmlElement('w:pgBorders')
-    pgBorders.set(qn('w:offsetFrom'), 'page')
-    for edge in ('top', 'left', 'bottom', 'right'):
-        el = OxmlElement(f'w:{edge}')
-        el.set(qn('w:val'), 'single')
-        el.set(qn('w:sz'), '6')
-        el.set(qn('w:space'), '24')
-        el.set(qn('w:color'), '000000')
+    for existing in sectPr.findall(qn("w:pgBorders")):
+        sectPr.remove(existing)
+
+    pgBorders = OxmlElement("w:pgBorders")
+    pgBorders.set(qn("w:offsetFrom"), "page")
+    for edge in ("top", "left", "bottom", "right"):
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), "6")
+        el.set(qn("w:space"), "24")
+        el.set(qn("w:color"), "000000")
         pgBorders.append(el)
 
-    # Place pgBorders before w:docGrid if present to respect OOXML element order
-    docGrid = sectPr.find(qn('w:docGrid'))
-    if docGrid is not None:
-        sectPr.insert(list(sectPr).index(docGrid), pgBorders)
-    else:
-        sectPr.append(pgBorders)
+    insert_idx = len(sectPr)
+    for idx, child in enumerate(sectPr):
+        if child.tag in {qn(t) for t in _SECT_PR_AFTER_PGBORDERS}:
+            insert_idx = idx
+            break
+    sectPr.insert(insert_idx, pgBorders)
 
 
 def _configure_rscoe_section(section):
@@ -571,26 +622,39 @@ def _configure_rscoe_section(section):
 
 
 def _add_page_number_field(paragraph):
-    """Append a centered Word PAGE field to a footer paragraph."""
+    """Append a centered Word PAGE field using standard fldChar XML runs."""
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    fldSimple = OxmlElement('w:fldSimple')
-    fldSimple.set(qn('w:instr'), 'PAGE')
-    run_el = OxmlElement('w:r')
-    rPr = OxmlElement('w:rPr')
-    sz = OxmlElement('w:sz')
-    sz.set(qn('w:val'), '22')  # 11pt
-    rPr.append(sz)
-    run_el.append(rPr)
-    fldSimple.append(run_el)
-    paragraph._p.append(fldSimple)
+    for fld_type, instr, placeholder in (
+        ("begin", None, None),
+        (None, " PAGE ", None),
+        ("separate", None, None),
+        (None, None, "1"),
+        ("end", None, None),
+    ):
+        run = paragraph.add_run()
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(11)
+        if fld_type:
+            el = OxmlElement("w:fldChar")
+            el.set(qn("w:fldCharType"), fld_type)
+            run._r.append(el)
+        elif instr:
+            el = OxmlElement("w:instrText")
+            el.set(qn("xml:space"), "preserve")
+            el.text = instr
+            run._r.append(el)
+        elif placeholder:
+            run.text = placeholder
 
 
-def _add_rscoe_running_header_footer(section, title, session):
+def _add_rscoe_running_header_footer(doc, section, title, session):
     """Configure running header (Title | ACADEMIC YEAR) and centered PAGE footer for body pages."""
     section.header.is_linked_to_previous = False
     section.footer.is_linked_to_previous = False
 
     hp = section.header.paragraphs[0]
+    hp.style = doc.styles["Normal"]
+    hp.paragraph_format.tab_stops.clear_all()
     hp.paragraph_format.tab_stops.add_tab_stop(Inches(6.12), WD_TAB_ALIGNMENT.RIGHT)
     r_left = hp.add_run(f"{title}\t")
     r_left.font.name = "Times New Roman"
@@ -600,6 +664,7 @@ def _add_rscoe_running_header_footer(section, title, session):
     r_right.font.size = Pt(9.5)
 
     fp = section.footer.paragraphs[0]
+    fp.style = doc.styles["Normal"]
     _add_page_number_field(fp)
 
 
@@ -649,22 +714,23 @@ def _add_rscoe_blue_heading(doc, text, size_pt=16, space_after=14):
 
 
 def _resolve_rscoe_logo_stream(data):
-    """Resolve RSCOE cover logo into a BytesIO stream from uploaded data-URI or static file."""
+    """Resolve RSCOE cover logo into a PNG/JPEG BytesIO stream from uploaded data-URI or static file."""
     logo_url = data.get("logo_url") or ""
-    if isinstance(logo_url, str) and logo_url.startswith("data:image") and "," in logo_url:
-        try:
-            encoded = logo_url.split(",", 1)[1]
-            return io.BytesIO(base64.b64decode(encoded))
-        except Exception:
-            pass
-    if isinstance(logo_url, str) and logo_url.startswith("/static/"):
+    if isinstance(logo_url, str) and logo_url.startswith("data:image/"):
+        header, _, encoded = logo_url.partition(",")
+        if encoded and any(fmt in header.lower() for fmt in ("image/png", "image/jpeg", "image/jpg")):
+            try:
+                return io.BytesIO(base64.b64decode(encoded))
+            except Exception:
+                pass
+    if isinstance(logo_url, str) and logo_url.startswith("/static/") and logo_url.lower().endswith((".png", ".jpg", ".jpeg")):
         rel = logo_url[len("/static/"):].lstrip("/")
         disk_path = os.path.join(app.static_folder, *rel.split("/"))
         if os.path.exists(disk_path):
             with open(disk_path, "rb") as f:
                 return io.BytesIO(f.read())
     images_dir = os.path.join(app.static_folder, "images")
-    for ext in ("png", "jpg", "jpeg", "webp"):
+    for ext in ("png", "jpg", "jpeg"):
         candidate = os.path.join(images_dir, f"rscoe_logo.{ext}")
         if os.path.exists(candidate):
             with open(candidate, "rb") as f:
@@ -695,17 +761,6 @@ def _add_bordered_table(doc, headers, rows, col_center_all=True):
     return table
 
 
-def _remove_table_borders(table):
-    """Strip all visible borders from a signature/layout table."""
-    tblPr = table._tbl.tblPr
-    borders = OxmlElement("w:tblBorders")
-    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
-        el = OxmlElement(f"w:{edge}")
-        el.set(qn("w:val"), "none")
-        borders.append(el)
-    tblPr.append(borders)
-
-
 def _add_rscoe_cover_page(doc, data, students, title, project_type, degree, branch, dep_name, session, guide, logo_bytes):
     """Render one full RSCOE cover page (used for both Outer Cover and Inner Cover)."""
     _add_styled_p(doc, f"A {project_type.upper()} REPORT ON", WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=13, space_after=10)
@@ -732,14 +787,19 @@ def _add_rscoe_cover_page(doc, data, students, title, project_type, degree, bran
         label = f"{str(student.get('name', '')).upper()} ({prn_val})" if prn_val else str(student.get("name", "")).upper()
         _add_styled_p(doc, label, WD_ALIGN_PARAGRAPH.CENTER, bold=True, size_pt=11.5, space_after=2)
 
+    inserted_logo = False
     if logo_bytes is not None:
-        logo_bytes.seek(0)
-        p_logo = doc.add_paragraph()
-        p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p_logo.paragraph_format.space_before = Pt(8)
-        p_logo.paragraph_format.space_after = Pt(8)
-        p_logo.add_run().add_picture(logo_bytes, width=Inches(1.25))
-    else:
+        try:
+            logo_bytes.seek(0)
+            p_logo = doc.add_paragraph()
+            p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p_logo.paragraph_format.space_before = Pt(8)
+            p_logo.paragraph_format.space_after = Pt(8)
+            p_logo.add_run().add_picture(logo_bytes, width=Inches(1.25))
+            inserted_logo = True
+        except Exception:
+            inserted_logo = False
+    if not inserted_logo:
         _add_styled_p(doc, "[COLLEGE LOGO]", WD_ALIGN_PARAGRAPH.CENTER, size_pt=10, space_before=12, space_after=12)
 
     _add_styled_p(doc, "under the guidance of", WD_ALIGN_PARAGRAPH.CENTER, size_pt=11.5, space_after=2)
@@ -825,7 +885,6 @@ def export_rscoe_project_docx(doc, data):
     director_name = data.get("director_name") or "__________________________"
 
     sig_table = doc.add_table(rows=2, cols=2)
-    _remove_table_borders(sig_table)
     sig_entries = [
         (0, 0, guide, f"{guide_desig}, Dept. of {dep_name}, RSCOE, Pune"),
         (0, 1, hod_name, hod_desig),
@@ -863,7 +922,7 @@ def export_rscoe_project_docx(doc, data):
     # Section 1 (Page 6+: running header + centered page number footer)
     body_section = doc.add_section(WD_SECTION.NEW_PAGE)
     _configure_rscoe_section(body_section)
-    _add_rscoe_running_header_footer(body_section, title, session)
+    _add_rscoe_running_header_footer(doc, body_section, title, session)
 
     # Acknowledgement
     ack = data.get("acknowledgement_content")
@@ -918,7 +977,8 @@ def export_rscoe_project_docx(doc, data):
     pubs = data.get("publications") or []
     if pubs:
         for idx, pub in enumerate(pubs, 1):
-            _add_styled_p(doc, f"{idx}. {pub}", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+            p = _add_styled_p(doc, f"{idx}. ", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+            _append_inline_html(p, str(pub))
     else:
         _add_styled_p(doc, "No publications listed.", space_after=6)
     doc.add_page_break()
@@ -926,26 +986,34 @@ def export_rscoe_project_docx(doc, data):
     # Index
     _add_rscoe_blue_heading(doc, "INDEX")
     chapters_list = data.get("chapters") or []
-    index_rows = [
-        ["", "Cover page", ""],
-        ["", "Declaration", ""],
-        ["", "Certificate", ""],
-        ["", data.get("abstract_title") or "Abstract", "I"],
-        ["", "List of Tables", "II"],
-        ["", "List of Figures", "III"],
-        ["", "List of Publication", "IV"],
-    ]
-    if chapters_list:
-        for idx, ch in enumerate(chapters_list, 1):
-            index_rows.append([f"Chapter-{idx}", ch.get("title", ""), ""])
+    index_content = data.get("index_content")
+    index_entries = data.get("index_entries") or []
+    if index_content:
+        add_html_to_docx(index_content, doc)
+    elif index_entries:
+        custom_rows = [[e.get("sr_no", ""), e.get("title", ""), e.get("page", "")] for e in index_entries]
+        _add_bordered_table(doc, ["Sr.No.", "Description", "Page no."], custom_rows, col_center_all=False)
     else:
-        for idx in range(1, 7):
-            ct = data.get(f"chapter_{idx}_title")
-            if ct:
-                desc_title = ct.split(":", 1)[1].strip() if ":" in ct else ct
-                index_rows.append([f"Chapter-{idx}", desc_title, ""])
-    index_rows.extend([["", "References", ""], ["", "Plagiarism Report", ""], ["", "Group Contribution Report", ""]])
-    _add_bordered_table(doc, ["Sr.No.", "Description", "Page no."], index_rows, col_center_all=False)
+        index_rows = [
+            ["", "Cover page", ""],
+            ["", "Declaration", ""],
+            ["", "Certificate", ""],
+            ["", data.get("abstract_title") or "Abstract", "I"],
+            ["", "List of Tables", "II"],
+            ["", "List of Figures", "III"],
+            ["", "List of Publication", "IV"],
+        ]
+        if chapters_list:
+            for idx, ch in enumerate(chapters_list, 1):
+                index_rows.append([f"Chapter-{idx}", ch.get("title", ""), ""])
+        else:
+            for idx in range(1, 7):
+                ct = data.get(f"chapter_{idx}_title")
+                if ct:
+                    desc_title = ct.split(":", 1)[1].strip() if ":" in ct else ct
+                    index_rows.append([f"Chapter-{idx}", desc_title, ""])
+        index_rows.extend([["", "References", ""], ["", "Plagiarism Report", ""], ["", "Group Contribution Report", ""]])
+        _add_bordered_table(doc, ["Sr.No.", "Description", "Page no."], index_rows, col_center_all=False)
     doc.add_page_break()
 
     # Chapters
@@ -977,7 +1045,8 @@ def export_rscoe_project_docx(doc, data):
     # References
     _add_rscoe_blue_heading(doc, "REFERENCES")
     for idx, ref in enumerate(data.get("references") or [], 1):
-        _add_styled_p(doc, f"[{idx}] {ref}", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+        p = _add_styled_p(doc, f"[{idx}] ", WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=6)
+        _append_inline_html(p, str(ref))
     doc.add_page_break()
 
     # Plagiarism Report
@@ -1036,11 +1105,11 @@ def export_docx():
             h_font.size = Pt(14)
 
     if report_format == 'rscoe_project_report':
-        report_name = data.get('title', 'RSCOE_Project_Report')
+        report_name = data.get('title') or 'RSCOE_Project_Report'
         export_rscoe_project_docx(doc, data)
 
     elif report_format == 'project_report':
-        report_name = data.get('title', 'Project_Report')
+        report_name = data.get('title') or 'Project_Report'
         
         # Configure Footer for all pages except the first
         section = doc.sections[0]
@@ -1243,7 +1312,7 @@ def export_docx():
 
     else:
         # --- EVENT REPORT ---
-        report_name = data.get('event_name', 'Event_Report')
+        report_name = data.get('event_name') or 'Event_Report'
         
         # Header Image
         header_path = os.path.join(app.static_folder, 'images', 'header.jpg')
